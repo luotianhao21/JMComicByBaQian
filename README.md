@@ -33,7 +33,8 @@
 
 ## 截图
 
-（待补充：`docs/screenshots/` 放首页 / 搜索 / 详情 / 阅读 / 设置各一张即可）
+截图还没放进来，愿意的话把首页 / 搜索 / 详情 / 阅读 / 设置各一张放进 `docs/screenshots/`，
+再在下面用 `![首页](docs/screenshots/home.png)` 这类引用即可。
 
 ## 快速开始
 
