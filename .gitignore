@@ -1,0 +1,30 @@
+# Gradle / Android 构建产物
+.gradle/
+build/
+app/build/
+local.properties
+captures/
+.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# 签名与密钥（绝不入库）
+keystore.properties
+*.jks
+*.keystore
+
+# IDE
+.idea/
+*.iml
+.DS_Store
+
+# Python / 服务端运行时
+__pycache__/
+*.pyc
+.pytest_cache/
+server/data/
+server/logs/
+server/config.local.json
+.venv/

@@ -1,0 +1,33 @@
+[Unit]
+Description=JMComic CDN / API proxy (Flask + gunicorn, 127.0.0.1:8091)
+Documentation=file:/srv/jmcomic/server_cdn/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# install.sh 会按实际用户改写这两行
+User=www-data
+Group=www-data
+WorkingDirectory=/srv/jmcomic/server_cdn
+Environment=PYTHONUNBUFFERED=1
+Environment=JM_CDN_CONFIG=/srv/jmcomic/config.json
+ExecStart=/srv/jmcomic/venv/bin/gunicorn \
+    --workers 2 \
+    --threads 4 \
+    --bind 127.0.0.1:8091 \
+    --timeout 90 \
+    --graceful-timeout 30 \
+    --keep-alive 5 \
+    --access-logfile /srv/jmcomic/logs/access.log \
+    --error-logfile /srv/jmcomic/logs/error.log \
+    --capture-output \
+    "app:create_app()"
+Restart=always
+RestartSec=3
+
+# 磁盘缓存上限保护（可选）：整个 /srv/jmcomic 不超过 40G
+# LogsDirectory 不需要，日志目录由 install.sh 创建并 chown
+
+[Install]
+WantedBy=multi-user.target

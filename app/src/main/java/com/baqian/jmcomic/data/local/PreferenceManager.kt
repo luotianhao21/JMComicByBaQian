@@ -1,0 +1,142 @@
+package com.baqian.jmcomic.data.local
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.*
+import androidx.datastore.preferences.preferencesDataStore
+import com.baqian.jmcomic.ui.theme.CustomTheme
+import com.google.gson.Gson
+import com.google.gson.reflect.TypeToken
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+
+val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name="jmcomic_settings")
+
+class PreferenceManager(private val ctx: Context) {
+    companion object {
+        val KEY_THEME = stringPreferencesKey("theme")
+        val KEY_PRIMARY = intPreferencesKey("primary")
+        val KEY_LOGGEDIN = booleanPreferencesKey("loggedin")
+        val KEY_USER = stringPreferencesKey("user")
+        val KEY_PASS = stringPreferencesKey("pass")
+        val KEY_JWT = stringPreferencesKey("jwt")
+        val KEY_AVS = stringPreferencesKey("avs")
+        val KEY_UID = intPreferencesKey("uid")
+        val KEY_HOST = stringPreferencesKey("host")
+        val KEY_DESCRAMBLE = intPreferencesKey("descramble_method")
+        val KEY_USERINFO = stringPreferencesKey("userinfo_json")
+        val KEY_PAGTOOLBAR_ENABLED = booleanPreferencesKey("pagtoolbar_enabled")
+        val KEY_PAGTOOLBAR_SIDE = stringPreferencesKey("pagtoolbar_side")
+        val KEY_PAGTOOLBAR_Y = floatPreferencesKey("pagtoolbar_y")
+        val KEY_ZOOM_ENABLED = booleanPreferencesKey("zoom_enabled")
+        val KEY_ZOOM_CENTER_DRIFT = booleanPreferencesKey("zoom_center_drift")
+        val KEY_AUTO_TURN = booleanPreferencesKey("auto_turn")
+        val KEY_CACHE_MAX = longPreferencesKey("cache_max_bytes")
+        val KEY_LIQUID_GLASS = booleanPreferencesKey("liquid_glass")
+        val KEY_CUSTOM_THEMES = stringPreferencesKey("custom_themes")
+        // ── 云端同步账户（自建后台，区别于 JMComic 账户）──
+        val KEY_CLOUD_LOGGEDIN = booleanPreferencesKey("cloud_loggedin")
+        val KEY_CLOUD_TOKEN = stringPreferencesKey("cloud_token")
+        val KEY_CLOUD_USER = stringPreferencesKey("cloud_user")
+        val KEY_CLOUD_EMAIL = stringPreferencesKey("cloud_email")
+        val KEY_CLOUD_UID = intPreferencesKey("cloud_uid")
+        val KEY_MACHINE_CODE = stringPreferencesKey("machine_code")
+        val KEY_LAST_SYNC_AT = longPreferencesKey("last_sync_at")
+        // ── 自建服务端（v1.1）：默认走代理，不可用时 API 层自动降级直连 ──
+        const val DEFAULT_SERVER_URL = "http://42.194.194.77/jm"
+        val KEY_SERVER_URL = stringPreferencesKey("server_url")
+        val KEY_SERVER_ENABLED = booleanPreferencesKey("server_enabled")
+        // 是否已完成过一次线路配置。不能用“地址是否为空”代替：getServerUrl() 恒返回默认地址，
+        // 首装用户永远被当成“配过但连不上”，既慢又会先报红（见 AUDIT-UI P1-3）
+        val KEY_SETUP_DONE = booleanPreferencesKey("setup_done")
+        const val DEFAULT_CACHE_MAX = 4L * 1024 * 1024 * 1024  // 4GB，0 表示无限
+    }
+    val theme: Flow<String> = ctx.dataStore.data.map { it[KEY_THEME]?: "dark" }
+    val primary: Flow<Int> = ctx.dataStore.data.map { it[KEY_PRIMARY]?: 0xFF2196F3.toInt() }
+    val isLoggedIn: Flow<Boolean> = ctx.dataStore.data.map { it[KEY_LOGGEDIN]?:false }
+    val jwt: Flow<String> = ctx.dataStore.data.map { it[KEY_JWT]?:"" }
+    val avs: Flow<String> = ctx.dataStore.data.map { it[KEY_AVS]?:"" }
+    val host: Flow<String> = ctx.dataStore.data.map { it[KEY_HOST]?:"" }
+    val descrambleMethod: Flow<Int> = ctx.dataStore.data.map { it[KEY_DESCRAMBLE]?:0 }
+    val pagToolbarEnabled: Flow<Boolean> = ctx.dataStore.data.map { it[KEY_PAGTOOLBAR_ENABLED]?:true }
+    val pagToolbarSide: Flow<String> = ctx.dataStore.data.map { it[KEY_PAGTOOLBAR_SIDE]?:"right" }
+    val pagToolbarY: Flow<Float> = ctx.dataStore.data.map { it[KEY_PAGTOOLBAR_Y]?:0.4f }
+    val zoomEnabled: Flow<Boolean> = ctx.dataStore.data.map { it[KEY_ZOOM_ENABLED]?:false }
+    val zoomCenterDrift: Flow<Boolean> = ctx.dataStore.data.map { it[KEY_ZOOM_CENTER_DRIFT]?:false }
+    val autoTurnEnabled: Flow<Boolean> = ctx.dataStore.data.map { it[KEY_AUTO_TURN]?:true }
+    val cacheMaxBytes: Flow<Long> = ctx.dataStore.data.map { it[KEY_CACHE_MAX]?:DEFAULT_CACHE_MAX }
+    val liquidGlass: Flow<Boolean> = ctx.dataStore.data.map { it[KEY_LIQUID_GLASS]?:false }
+    // 自定义主题列表：JSON 存储，解析异常时返回空列表
+    val customThemes: Flow<List<CustomTheme>> = ctx.dataStore.data.map { prefs ->
+        val json = prefs[KEY_CUSTOM_THEMES]
+        if (json.isNullOrEmpty()) emptyList()
+        else try { Gson().fromJson(json, object : TypeToken<List<CustomTheme>>() {}.type) ?: emptyList() } catch (e: Exception) { emptyList() }
+    }
+
+    // ── 云端同步账户 ──
+    val cloudLoggedIn: Flow<Boolean> = ctx.dataStore.data.map { it[KEY_CLOUD_LOGGEDIN]?:false }
+    val cloudUser: Flow<String> = ctx.dataStore.data.map { it[KEY_CLOUD_USER]?:"" }
+    val cloudEmail: Flow<String> = ctx.dataStore.data.map { it[KEY_CLOUD_EMAIL]?:"" }
+    val cloudToken: Flow<String> = ctx.dataStore.data.map { it[KEY_CLOUD_TOKEN]?:"" }
+    val lastSyncAt: Flow<Long> = ctx.dataStore.data.map { it[KEY_LAST_SYNC_AT]?:0L }
+
+    // ── 自建服务端 ──
+    /** 服务端地址；未设置过返回 DEFAULT_SERVER_URL，用户清空即为“直连模式” */
+    val serverUrl: Flow<String> = ctx.dataStore.data.map { it[KEY_SERVER_URL] ?: DEFAULT_SERVER_URL }
+    /** 是否允许使用服务端（关闭 = 强制直连 JM） */
+    val serverEnabled: Flow<Boolean> = ctx.dataStore.data.map { it[KEY_SERVER_ENABLED] ?: true }
+    /** 用户是否完成过一次线路配置；首装为 false，Splash 据此直接进欢迎态（不发探活、不报红） */
+    val setupDone: Flow<Boolean> = ctx.dataStore.data.map { it[KEY_SETUP_DONE] ?: false }
+
+    suspend fun setTheme(m: String) { ctx.dataStore.edit { it[KEY_THEME]=m } }
+    suspend fun setPrimary(c: Int) { ctx.dataStore.edit { it[KEY_PRIMARY]=c } }
+    suspend fun saveLogin(u: String, p: String, j: String, a: String, uid: Int) { ctx.dataStore.edit { it[KEY_LOGGEDIN]=true; it[KEY_USER]=u; it[KEY_PASS]=p; it[KEY_JWT]=j; it[KEY_AVS]=a; it[KEY_UID]=uid } }
+    suspend fun logout() { ctx.dataStore.edit { it[KEY_LOGGEDIN]=false; it[KEY_JWT]=""; it[KEY_AVS]=""; it[KEY_UID]=0; it[KEY_USERINFO]="" } }
+    suspend fun setHost(h: String) { ctx.dataStore.edit { it[KEY_HOST]=h } }
+    suspend fun setDescrambleMethod(m: Int) { ctx.dataStore.edit { it[KEY_DESCRAMBLE]=m } }
+    suspend fun setPagToolbarEnabled(e: Boolean) { ctx.dataStore.edit { it[KEY_PAGTOOLBAR_ENABLED]=e } }
+    suspend fun setPagToolbar(side: String, y: Float) { ctx.dataStore.edit { it[KEY_PAGTOOLBAR_SIDE]=side; it[KEY_PAGTOOLBAR_Y]=y } }
+    suspend fun setZoomEnabled(e: Boolean) { ctx.dataStore.edit { it[KEY_ZOOM_ENABLED]=e } }
+    suspend fun setZoomCenterDrift(e: Boolean) { ctx.dataStore.edit { it[KEY_ZOOM_CENTER_DRIFT]=e } }
+    suspend fun setAutoTurnEnabled(e: Boolean) { ctx.dataStore.edit { it[KEY_AUTO_TURN]=e } }
+    suspend fun setCacheMaxBytes(b: Long) { ctx.dataStore.edit { it[KEY_CACHE_MAX]=b } }
+    suspend fun setLiquidGlass(e: Boolean) { ctx.dataStore.edit { it[KEY_LIQUID_GLASS]=e } }
+    suspend fun setCustomThemes(list: List<CustomTheme>) { ctx.dataStore.edit { it[KEY_CUSTOM_THEMES]=Gson().toJson(list) } }
+    suspend fun saveUserInfo(json: String) { ctx.dataStore.edit { it[KEY_USERINFO]=json } }
+    suspend fun getUserInfoJson(): String = ctx.dataStore.data.first()[KEY_USERINFO] ?: ""
+    suspend fun getSavedJwt(): String = ctx.dataStore.data.first()[KEY_JWT] ?: ""
+    suspend fun getSavedAvs(): String = ctx.dataStore.data.first()[KEY_AVS] ?: ""
+    /** 已保存的 JM 用户名（恢复登录后推 token 给服务端时需要） */
+    suspend fun getUsername(): String = ctx.dataStore.data.first()[KEY_USER] ?: ""
+
+    // ── 自建服务端读写 ──
+    suspend fun setServerUrl(u: String) { ctx.dataStore.edit { it[KEY_SERVER_URL] = u.trim() } }
+    suspend fun setServerEnabled(e: Boolean) { ctx.dataStore.edit { it[KEY_SERVER_ENABLED] = e } }
+    /** 一次性读取当前服务端地址（启动探测用，不走 Flow 收集） */
+    suspend fun getServerUrl(): String = ctx.dataStore.data.first()[KEY_SERVER_URL] ?: DEFAULT_SERVER_URL
+    /** 一次性读取服务端开关 */
+    suspend fun getServerEnabled(): Boolean = ctx.dataStore.data.first()[KEY_SERVER_ENABLED] ?: true
+    /** 标记“线路配置已完成”：Splash 在选择成功后写 true，之后只走探活流程；「恢复默认」不清它 */
+    suspend fun setSetupDone(b: Boolean) { ctx.dataStore.edit { it[KEY_SETUP_DONE] = b } }
+    /** 一次性读取完成标记（启动判定用，不走 Flow 收集） */
+    suspend fun isSetupDone(): Boolean = ctx.dataStore.data.first()[KEY_SETUP_DONE] ?: false
+
+    // ── 云端同步账户读写 ──
+    suspend fun saveCloudLogin(token: String, user: String, email: String, uid: Int) {
+        ctx.dataStore.edit { it[KEY_CLOUD_LOGGEDIN]=true; it[KEY_CLOUD_TOKEN]=token; it[KEY_CLOUD_USER]=user; it[KEY_CLOUD_EMAIL]=email; it[KEY_CLOUD_UID]=uid }
+    }
+    suspend fun cloudLogout() { ctx.dataStore.edit { it[KEY_CLOUD_LOGGEDIN]=false; it[KEY_CLOUD_TOKEN]=""; it[KEY_CLOUD_USER]=""; it[KEY_CLOUD_EMAIL]=""; it[KEY_CLOUD_UID]=0 } }
+    suspend fun setLastSyncAt(t: Long) { ctx.dataStore.edit { it[KEY_LAST_SYNC_AT]=t } }
+    suspend fun getCloudToken(): String = ctx.dataStore.data.first()[KEY_CLOUD_TOKEN] ?: ""
+    suspend fun isCloudLoggedIn(): Boolean = ctx.dataStore.data.first()[KEY_CLOUD_LOGGEDIN] ?: false
+
+    /** 机器码：稳定设备标识，用于统计软件使用量。首次生成后持久化。 */
+    suspend fun getOrInitMachineCode(generator: () -> String): String {
+        val existing = ctx.dataStore.data.first()[KEY_MACHINE_CODE]
+        if (!existing.isNullOrEmpty()) return existing
+        val code = generator()
+        ctx.dataStore.edit { it[KEY_MACHINE_CODE]=code }
+        return code
+    }
+}

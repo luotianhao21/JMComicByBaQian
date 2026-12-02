@@ -1,0 +1,70 @@
+{
+  "server": {
+    "public_base": "http://42.194.194.77",
+    "host": "127.0.0.1",
+    "port": 8091,
+    "url_prefix": "/jm",
+    "gunicorn_workers": 2,
+    "gunicorn_threads": 4,
+    "api_key": ""
+  },
+  "jm": {
+    "username": "",
+    "password": "",
+    "app_version": "2.0.19",
+    "secret": "185Hcomic3PAPP7R",
+    "scheme": "https",
+    "user_agent": "okhttp/4.12.0",
+    "api_hosts": [
+      "www.cdnutc.club",
+      "www.cdnutc.cc",
+      "www.cdngwc.net",
+      "www.cdngwc.club",
+      "www.cdnutc.me"
+    ],
+    "img_hosts": [
+      "https://cdn-msp.jmdanjonproxy.vip",
+      "https://cdn-msp.jmdanjonproxy.xyz",
+      "https://cdn-msp2.jmapiproxy1.cc",
+      "https://cdn-msp3.jmapiproxy3.cc",
+      "https://cdn-msp12.jmdanjonproxy.xyz"
+    ],
+    "connect_timeout": 5.0,
+    "read_timeout": 15.0,
+    "max_hosts": 3,
+    "host_cooldown": 90,
+    "empty_threshold": 2,
+    "empty_cooldown": 600
+  },
+  "download": {
+    "workers": 6,
+    "per_host_rps": 6,
+    "global_rps": 25,
+    "jitter_ms": [50, 200],
+    "max_bytes": 12582912,
+    "img_tries": 4
+  },
+  "disk": {
+    "water_pct": 85,
+    "target_pct": 75,
+    "min_free_mb": 512
+  },
+  "retention": {
+    "expire_days": 3
+  },
+  "sync": {
+    "at": "21:00",
+    "retry_at": ["21:20", "21:40"],
+    "timezone": "Asia/Shanghai",
+    "latest_pages": 6,
+    "favorite_pages": 20,
+    "limit": 0,
+    "comic_read_attempts": 2,
+    "expire_after_sync": true,
+    "evict_after_sync": true
+  },
+  "paths": {
+    "data_dir": "/srv/jmcomic/data",
+    "log_dir": "/srv/jmcomic/logs"
+  }
+}

@@ -1,0 +1,155 @@
+# JMComic By BaQian
+
+一个用 Kotlin + Jetpack Compose 写的 JMComic 第三方客户端，自带「可自定义服务端」与「自建图片 CDN / 定时同步」能力。
+
+> 与本仓库同时发布的还有服务端（[`server/`](server)），可以把它当成 App 的加速层：
+> App 优先走自建服务端（多线路 failover + 本地图片缓存），服务端挂了自动回落到官方线路，用户无感。
+
+## 功能
+
+**浏览**
+
+- 首页：连载更新 / C108&推荐本本 / 禁漫去码&全彩化 / 禁漫汉化组 / 韩漫更新 / 其他更新 / 书库 / 小说 + 无限「最新上传」
+- 分类与筛选（最新 / 最多爱心 / 总排行 / 月排行 / 周排行 / 日排行）、搜索（每页 80 条，与官方一致）
+- 详情 → 阅读；相关推荐；章节切换；上下章过滚动橡皮筋
+
+**阅读体验**
+
+- 图片切片还原（按章节 id 动态算切片数，官方同款算法）
+- 单页加载失败只重试该页（换线路 + 非破坏性重试），不会整页弹「返回」
+- 骨架屏占位（首页 / 搜索 / 分类 / 详情 / 收藏），加载中不闪空态
+- 缩放、「点按翻页」、页码工具条、自动翻章、预加载当前页 ±2
+
+**收藏与同步**
+
+- 本地收藏夹（无上限、可建文件夹、批量管理、置顶、移到最前、回收站）
+- 标签收藏、观看历史
+- 云端同步（可选，配合自建服务端）
+
+**自定义服务端**
+
+- 首次启动就让你填服务器地址，也可以直接跳过
+- 设置里随时改，支持「测试连接」，失败了自动回落官方线路并在 60 秒后自愈
+
+## 截图
+
+（待补充：`docs/screenshots/` 放首页 / 搜索 / 详情 / 阅读 / 设置各一张即可）
+
+## 快速开始
+
+```bash
+git clone <this-repo> && cd JMComicByBaQian
+
+# 1. 指定 SDK（或导出 ANDROID_HOME）
+echo "sdk.dir=/path/to/Android/Sdk" > local.properties
+
+# 2. 跑单测 + 打 release 包（产物在 dist/）
+./scripts/build_apk.sh
+```
+
+需要 **JDK 17+**、**Android SDK 34**。签名配置见 [docs/BUILD.md](docs/BUILD.md)（签名文件不进仓库）。
+
+首次启动会让你填服务端地址：留空或点「直接连接 JM」就是纯官方线路模式。
+
+## 目录结构
+
+```
+.
+├── app/                     Android 客户端（Kotlin + Compose）
+│   └── src/
+│       ├── main/java/com/baqian/jmcomic/
+│       │   ├── api/         网络层：双模式（自建服务端 / 官方直连）、线路池、重试
+│       │   ├── data/        Room 数据库、仓库、备份、云同步
+│       │   ├── ui/          首页 / 分类 / 搜索 / 详情 / 阅读 / 我的 / 设置
+│       │   └── ...
+│       └── test/            JVM 单元测试（URL 规则）
+├── server/                  自建服务端（Flask + SQLite + 同步 worker）
+│   ├── app.py               HTTP 接口
+│   ├── jmapi.py             JM 上游客户端（线路轮换 / 加解密 / 空页判定）
+│   ├── imgsvc.py            图片落盘、过期、磁盘淘汰
+│   ├── sync.py              每日同步（收藏优先 → 近三天）
+│   ├── store.py             SQLite 索引（本子 / 章节 / 图片路径）
+│   ├── deploy/              systemd / nginx / 安装脚本
+│   └── tests/               121+ 用例
+├── scripts/
+│   ├── fetch_cdn.py         ★ 一行命令拿最新 CDN / API 线路
+│   ├── build_apk.sh         构建 + 单测 + 产物归位
+│   ├── deploy_server.sh     推送服务端并重启
+│   └── smoke_test.sh        对线上服务端做端到端冒烟
+├── tests/                   脚本级测试（配置解密 / 采样）
+└── docs/
+    ├── API.md               逆向出来的接口与加密细节
+    ├── BUILD.md             构建环境、签名、常见坑（含 arm64 上 aapt2 的解法）
+    └── DEPLOY.md            服务端部署
+```
+
+## 一行命令获取最新 CDN
+
+官方线路会变，图片 CDN 更是每次 `/setting` 随机下发。换域名导致图片全挂时：
+
+```bash
+python3 scripts/fetch_cdn.py
+# 或
+./scripts/fetch_cdn.sh
+```
+
+输出示例：
+
+```
+API 线路（4 条，随机选一条即可）:
+  https://www.cdnutc.club
+  https://www.cdnutc.cc
+  https://www.cdngwc.net
+  https://www.cdngwc.club
+
+图片 CDN（来自 /setting 采样 8 次）:
+  https://cdn-msp.jmdanjonproxy.vip   x3
+  https://cdn-msp2.jmapiproxy1.cc     x2
+  ...
+```
+
+`--json` 给脚本消费，`--samples N` 调采样次数。脚本只依赖 `python3` + `openssl`。
+
+拿到新列表后：
+
+- 服务端：改 `config.json` 的 `jm.api_hosts` / `jm.img_hosts`，重启 `jmcomic-cdn`；
+- App：走自建服务端时不用改；纯直连模式内置了一份兜底池，改常量 `api/HostPool.kt` 重新打包即可。
+
+## 服务端
+
+```bash
+sudo bash server/deploy/install.sh      # 装到 /srv/jmcomic + systemd
+```
+
+细节（nginx 反代、配置项、同步策略、排障）见 [docs/DEPLOY.md](docs/DEPLOY.md) 与 [server/README.md](server/README.md)。
+
+要点：
+
+- API 代理 `/jm/jm/*`：服务端负责 Token / AES / 线路轮换，App 只拿明文 JSON
+- 图片 `/jm/img/*`：本地命中直接给（ETag / 304），未命中多线路抓取后落盘
+- SQLite（WAL）记录每张图的相对路径 / 大小 / 状态 / 是否过期 / 最近访问
+- 每天 21:00：**收藏优先**（永不过期）→ **近三天**（封面先于页图）
+- 磁盘 >85% 从旧到新淘汰，收藏不动；非收藏页图保留 3 天，封面保留
+
+## 测试
+
+```bash
+./gradlew testReleaseUnitTest          # App 纯逻辑
+python3 -m pytest tests -q             # 脚本
+(cd server && python3 -m pytest -q)    # 服务端
+BASE=http://<host>/jm ./scripts/smoke_test.sh   # 端到端（需要已部署）
+```
+
+## 版本
+
+- **v1.1.0**（versionCode 11）
+  - 重写网络层：自建服务端 / 官方直连双模式 + 自动降级与自愈
+  - 修复搜索参数与分页（80/页、`o` 排序），修复封面 URL 规则
+  - 全套骨架屏；阅读页单页重试；启动页改为可自定义服务端
+  - 新增服务端（API 代理 + 图片 CDN + 定时同步）
+
+## 说明
+
+- 本项目仅用于技术学习与个人使用，客户端不含任何广告或诱导跳转。
+- 所有漫画内容版权归原作者与发布平台所有，请勿用于商业用途。
+- 接口细节整理在 [docs/API.md](docs/API.md)，仅作互操作性研究记录。

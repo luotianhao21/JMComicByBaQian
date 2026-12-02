@@ -1,0 +1,23 @@
+[Unit]
+Description=JMComic CDN sync worker (21:00 Asia/Shanghai, favorites first)
+Documentation=file:/srv/jmcomic/server_cdn/README.md
+After=network-online.target jmcomic-cdn.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+# install.sh 会按实际用户改写这两行
+User=www-data
+Group=www-data
+WorkingDirectory=/srv/jmcomic/server_cdn
+Environment=PYTHONUNBUFFERED=1
+Environment=JM_CDN_CONFIG=/srv/jmcomic/config.json
+# 常驻模式：进程内调度，每天 sync.at（默认 21:00）触发，失败 21:20/21:40 重试
+ExecStart=/srv/jmcomic/venv/bin/python -m sync --daemon
+# 只跑一次就退出（配合 systemd timer 使用时改成这样）：
+#ExecStart=/srv/jmcomic/venv/bin/python -m sync --once
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

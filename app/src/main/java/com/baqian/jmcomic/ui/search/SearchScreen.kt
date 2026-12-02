@@ -1,0 +1,247 @@
+package com.baqian.jmcomic.ui.search
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.baqian.jmcomic.api.JMComicAPI
+import com.baqian.jmcomic.data.local.PreferenceManager
+import com.baqian.jmcomic.data.model.ComicItem
+import com.baqian.jmcomic.data.repository.DataRepository
+import com.baqian.jmcomic.ui.components.*
+import kotlinx.coroutines.launch
+
+/** 搜索结果的网格列数（骨架屏与真实网格必须共用，避免加载完成时换列） */
+private const val SEARCH_GRID_COLUMNS = 3
+
+class SearchViewModel : ViewModel() {
+    var query by mutableStateOf("")
+    // 排序 key 与官方一致：""=最新，"mv"=最多浏览，"mp"=最多图片，"tf"=最多爱心
+    var sort by mutableStateOf("")
+    var page by mutableIntStateOf(1)
+    var results by mutableStateOf<List<ComicItem>>(emptyList())
+    var totalResults by mutableIntStateOf(0)
+    var totalPages by mutableIntStateOf(0)
+    var loading by mutableStateOf(false)
+    var error by mutableStateOf<String?>(null)
+    var hasSearched by mutableStateOf(false)
+
+    fun doSearch(repo: DataRepository, q: String = query, p: Int = 1, s: String = sort) {
+        if (q.isBlank()) return
+        viewModelScope.launch {
+            loading = true; error = null; hasSearched = true
+            query = q; sort = s
+            try {
+                repo.addSearchHistory(q.trim())
+                val (list, total) = repo.searchComic(q.trim(), p, s)
+                results = list
+                totalResults = total
+                // 官方每页 80 条（JMComicAPI.SEARCH_PAGE_SIZE），页码必须与官方一致，否则翻页会错位/重复
+                totalPages = if (total > 0) (total + JMComicAPI.SEARCH_PAGE_SIZE - 1) / JMComicAPI.SEARCH_PAGE_SIZE else 0
+                page = p
+            } catch (e: Exception) { error = e.message ?: "搜索失败" }
+            loading = false
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SearchScreen(
+    repo: DataRepository,
+    initialQuery: String,
+    onComicClick: (String) -> Unit,
+    onBack: () -> Unit,
+    vm: SearchViewModel = viewModel(),
+) {
+    val scope = rememberCoroutineScope()
+    val gridState = rememberLazyGridState()
+    val coverReloadSignal = remember { mutableIntStateOf(0) }
+    val context = LocalContext.current
+    val prefs = remember { PreferenceManager(context) }
+    val density = LocalDensity.current
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    var recentSearches by remember { mutableStateOf<List<String>>(emptyList()) }
+    var showRecent by remember { mutableStateOf(false) }
+    // 搜索框底边在窗口中的位置，用于把“最近搜索”下拉面板锚定到搜索框正下方
+    var searchBarBottom by remember { mutableStateOf(0.dp) }
+
+    // 仅首次进入时用 initialQuery 触发搜索
+    LaunchedEffect(Unit) {
+        if (initialQuery.isNotBlank() && !vm.hasSearched) vm.doSearch(repo, initialQuery)
+    }
+
+    // 翻页后回到列表顶部（仅页码真实变化时触发，排除从详情页返回等重组）
+    var lastScrolledPage by remember { mutableIntStateOf(vm.page) }
+    LaunchedEffect(vm.page) {
+        if (vm.page != lastScrolledPage) {
+            gridState.scrollToItem(0)
+            lastScrolledPage = vm.page
+        }
+    }
+
+    val sortOptions = listOf("最新" to "", "最多浏览" to "mv", "最多图片" to "mp", "最多爱心" to "tf")
+    val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
+
+    // 骨架扫光只有一组（审计 P2-8）：本页只在“首次搜索、还没有任何结果”时开动画
+    val skeletonActive = vm.results.isEmpty() && vm.loading
+
+    CompositionLocalProvider(LocalCoverReloadSignal provides coverReloadSignal) {
+    SkeletonShimmer(active = skeletonActive) {
+    Box(modifier = Modifier.fillMaxSize()) {
+    Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        topBar = {
+            TopAppBar(
+                windowInsets = WindowInsets(0, 0, 0, 0),
+                title = { Text("搜索") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.Filled.ArrowBack, contentDescription = "返回")
+                    }
+                },
+                scrollBehavior = scrollBehavior
+            )
+        }
+    ) { padding ->
+        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+            SearchBar(
+                query = vm.query,
+                onQueryChange = { vm.query = it },
+                onSearch = { showRecent = false; vm.doSearch(repo, p = 1) },
+                onFocus = { focused ->
+                    // 每次聚焦搜索框都显示最近搜索（不再要求搜索框为空）
+                    if (focused) {
+                        showRecent = true
+                        scope.launch {
+                            try { recentSearches = repo.getSearchHistory().map { it.query } } catch (_: Exception) {}
+                        }
+                    }
+                },
+                modifier = Modifier
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .onGloballyPositioned { searchBarBottom = with(density) { it.boundsInWindow().bottom.toDp() } }
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                sortOptions.forEach { (label, value) ->
+                    FilterChip(
+                        selected = vm.sort == value,
+                        onClick = { if (vm.sort != value) vm.doSearch(repo, s = value, p = 1) },
+                        label = { Text(label, fontSize = 13.sp) }
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            when {
+                // 有错误且没有可展示的旧结果：整块错误 + 重试
+                vm.error != null && vm.results.isEmpty() ->
+                    ErrorMessage(message = vm.error!!, onRetry = { vm.doSearch(repo, p = vm.page) })
+                // 还没搜过
+                !vm.hasSearched -> EmptyState("输入关键词搜索")
+                // 搜索中且没有任何旧结果：骨架网格（列数与真实网格一致），不显示空态
+                vm.results.isEmpty() && vm.loading ->
+                    SkeletonGrid(
+                        count = SEARCH_GRID_COLUMNS * 4,
+                        columns = SEARCH_GRID_COLUMNS,
+                        modifier = Modifier.weight(1f).padding(horizontal = 12.dp)
+                    )
+                // 请求完成且确实为空
+                vm.results.isEmpty() -> EmptyState("无搜索结果")
+                else -> {
+                    Box(modifier = Modifier.weight(1f)) {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(SEARCH_GRID_COLUMNS),
+                            state = gridState,
+                            modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            // 底部留白 96dp（60 悬浮栏 + 10 边距 + 26 呼吸）：否则最后一行被悬浮导航栏压住，
+                            // 用户既看不全也点不到。只加底部，左右/顶部保持原样。
+                            contentPadding = PaddingValues(bottom = 96.dp)
+                        ) {
+                            items(vm.results.size) { i ->
+                                ComicCard(comic = vm.results[i], onClick = { onComicClick(vm.results[i].id) })
+                            }
+                        }
+                        if (vm.loading) {
+                            // 翻页/换排序时保留旧结果，用半透明遮罩 + 顶部细进度条提示 loading（不闪白、不丢滚动位置）
+                            Box(
+                                modifier = Modifier
+                                    .matchParentSize()
+                                    .background(MaterialTheme.colorScheme.background.copy(alpha = 0.55f))
+                            )
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth().height(2.dp).align(Alignment.TopCenter),
+                                color = MaterialTheme.colorScheme.primary,
+                                trackColor = Color.Transparent
+                            )
+                        }
+                        BottomRightButtons(
+                            showBackToTop = gridState.firstVisibleItemIndex > 0,
+                            onBackToTop = { scope.launch { gridState.animateScrollToItem(0) } },
+                            onReloadCovers = { coverReloadSignal.intValue++ }
+                        )
+                    }
+
+                    if (vm.totalPages > 1) {
+                        PaginationBar(
+                            currentPage = vm.page,
+                            totalPages = vm.totalPages,
+                            onPrev = { vm.doSearch(repo, p = vm.page - 1) },
+                            onNext = { vm.doSearch(repo, p = vm.page + 1) },
+                            onJumpToPage = { vm.doSearch(repo, p = it) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // 悬浮“最近搜索”下拉面板（锚定在搜索框正下方）
+    RecentSearchDropdown(
+        visible = showRecent,
+        searches = recentSearches,
+        onPick = { q -> vm.query = q; showRecent = false; focusManager.clearFocus(); vm.doSearch(repo, q, 1) },
+        onClear = { scope.launch { repo.clearSearchHistory(); recentSearches = emptyList() } },
+        onDismiss = { showRecent = false; focusManager.clearFocus() },
+        topOffset = searchBarBottom
+    )
+
+    if (vm.totalPages > 1) {
+        DraggablePaginationToolbar(
+            currentPage = vm.page,
+            totalPages = vm.totalPages,
+            onPrev = { vm.doSearch(repo, p = vm.page - 1) },
+            onNext = { vm.doSearch(repo, p = vm.page + 1) },
+            onJumpToPage = { vm.doSearch(repo, p = it) },
+            prefs = prefs
+        )
+    }
+    }
+    }
+    }
+}
