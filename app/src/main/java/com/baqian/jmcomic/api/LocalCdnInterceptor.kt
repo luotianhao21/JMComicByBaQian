@@ -56,7 +56,19 @@ class LocalCdnInterceptor(
         @Volatile private var downUntil: Long = 0L
 
         /** Application 初始化 / Flow 变化时调用；配置变了就重置失败状态 */
-        fun updateConfig(url: String, on: Boolean) {
+        /**
+     * 本地 CDN 是否「确认可达」。
+     *
+     * 为什么需要它：拦截器在图片请求路径上，一旦本地机器不在同一网络，
+     * 每张图都要等到连接超时（图片 loader 的 connectTimeout 是 15s）才回落，
+     * 表现为「大部分图片加载不出来 / 页面像卡死」。这里由后台探活（1.2s 短超时）
+     * 决定是否改写 URL：不可达就直接走公开 CDN，代价只有一次探活。
+     */
+    @Volatile private var available = false
+    fun setAvailable(ok: Boolean) { available = ok }
+    fun isAvailable(): Boolean = available
+
+    fun updateConfig(url: String, on: Boolean) {
             val nb = LocalCdn.normalizeBase(url)
             if (nb != base || on != enabled) {
                 Log.i(TAG, "本地 CDN 配置：enabled=$on base=${if (nb.isEmpty()) "<空>" else nb}")
@@ -112,6 +124,9 @@ class LocalCdnInterceptor(
         // 快照一次，避免判断与改写之间被别的线程改掉
         val cfgBase = base
         if (!enabled || cfgBase.isEmpty()) return chain.proceed(request)
+        // 尚未确认可达（手机不在家里局域网 / 机器关机）→ 不改写，直接走公开 CDN。
+        // 这一步把「每张图等 15s 连接超时」降级成「后台 2s 探活失败后完全不走本地」。
+        if (!available) return chain.proceed(request)
 
         val url = request.url
         if (url.encodedPath.startsWith("/i/")) return chain.proceed(request)

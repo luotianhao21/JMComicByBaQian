@@ -44,7 +44,11 @@ class PreferenceManager(private val ctx: Context) {
         val KEY_MACHINE_CODE = stringPreferencesKey("machine_code")
         val KEY_LAST_SYNC_AT = longPreferencesKey("last_sync_at")
         // ── 自建服务端（v1.1）：默认走代理，不可用时 API 层自动降级直连 ──
-        const val DEFAULT_SERVER_URL = "http://42.194.194.77/jm"
+        // v1.1.2：旧的 42.194.194.77 已无法从公网访问（安全组/实例不可用），
+        // API 代理与图片 CDN 一起迁到 124.221.150.117（与登录服同机，nginx 前缀 /jm/）
+        const val DEFAULT_SERVER_URL = "http://124.221.150.117/jm"
+        /** 旧默认值：已在设备上保存过它的话，启动时自动迁移到新地址 */
+        const val LEGACY_SERVER_URL = "http://42.194.194.77/jm"
         val KEY_SERVER_URL = stringPreferencesKey("server_url")
         val KEY_SERVER_ENABLED = booleanPreferencesKey("server_enabled")
         // 是否已完成过一次线路配置。不能用“地址是否为空”代替：getServerUrl() 恒返回默认地址，

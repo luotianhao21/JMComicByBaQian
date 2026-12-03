@@ -208,7 +208,15 @@ class JMComicAPI(app: Context? = null) {
     suspend fun bootstrap(): ApiMode = bootstrapMutex.withLock {
         val p = prefsRef
         val enabled = try { p?.serverEnabled?.first() ?: true } catch (_: Exception) { true }
-        val configured = try { p?.getServerUrl()?.trim()?.trimEnd('/') ?: "" } catch (_: Exception) { "" }
+        val configured = try {
+            val saved = p?.getServerUrl()?.trim()?.trimEnd('/') ?: ""
+            // 一次性迁移：设备上存的是已失效的旧地址时，直接换成新默认值并落盘，
+            // 否则老用户升级后仍然对着一个打不通的域名，表现为「全部图片/详情都加载不出来」。
+            if (saved == PreferenceManager.LEGACY_SERVER_URL) {
+                runCatching { p?.setServerUrl(PreferenceManager.DEFAULT_SERVER_URL) }
+                PreferenceManager.DEFAULT_SERVER_URL
+            } else saved
+        } catch (_: Exception) { "" }
         val key = "$enabled|$configured"
         val fresh = bootstrappedAt > 0 && System.currentTimeMillis() - bootstrappedAt < 30_000L
         if (fresh && key == bootstrapKey) return@withLock mode

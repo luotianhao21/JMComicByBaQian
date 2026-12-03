@@ -39,8 +39,28 @@ class JMComicApp : Application(), ImageLoaderFactory {
             try {
                 val prefs = PreferenceManager(ctx)
                 LocalCdnInterceptor.updateConfig(prefs.getLocalCdnUrl(), prefs.getLocalCdnEnabled())
+                // 探活：拿到配置就先测一次，之后每 60s 复探；本地不可达时拦截器不改写 URL。
+                // 用 LocalCdn.probeDetailed 的 2s 短超时，绝不占用图片 loader 的 15s。
+                launch {
+                    while (true) {
+                        val url = prefs.getLocalCdnUrl()
+                        val on = prefs.getLocalCdnEnabled()
+                        val ok = if (on && url.isNotBlank()) {
+                            val r = runCatching { com.baqian.jmcomic.api.LocalCdn.probeDetailed(url) }.getOrNull()
+                            r != null && r.reachable && r.secretOk
+                        } else false
+                        LocalCdnInterceptor.setAvailable(ok)
+                        kotlinx.coroutines.delay(if (ok) 60_000L else 30_000L)
+                    }
+                }
                 combine(prefs.localCdnUrl, prefs.localCdnEnabled) { url, on -> url to on }
-                    .collect { (url, on) -> LocalCdnInterceptor.updateConfig(url, on) }
+                    .collect { (url, on) ->
+                        LocalCdnInterceptor.updateConfig(url, on)
+                        // 配置一变立刻重探（不等下一轮 60s），并清掉失败冷却
+                        LocalCdnInterceptor.reset()
+                        val r = runCatching { com.baqian.jmcomic.api.LocalCdn.probeDetailed(url) }.getOrNull()
+                        LocalCdnInterceptor.setAvailable(r != null && r.reachable && r.secretOk)
+                    }
             } catch (_: Exception) { /* 读不到配置就当本地 CDN 关闭 */ }
         }
         // 登记机器码到云端后台，用于统计软件使用量（匿名即可，失败静默）
