@@ -144,7 +144,14 @@ fun ComicCard(
     showFavorite: Boolean = false,
     isFavorite: Boolean = false,
     onFavoriteClick: (() -> Unit)? = null,
-    imageLoader: ImageLoader? = null
+    imageLoader: ImageLoader? = null,
+    /**
+     * 封面命中本地 CDN 时是否 pin 住（收藏页用）。
+     *
+     * 只是给请求加一个 [com.baqian.jmcomic.api.LocalCdn.PIN_HEADER] 头，
+     * 由 `LocalCdnInterceptor` 翻译成 token 里的 `pin=1`；本地 CDN 没开/不可达时无副作用。
+     */
+    pinCover: Boolean = false
 ) {
     val reloadSignal = LocalCoverReloadSignal.current
     val context = LocalContext.current
@@ -187,12 +194,14 @@ fun ComicCard(
     // 长按动作：调用方给了长按菜单就用菜单（收藏页的批量选择等），没给就当作“刷新这张封面”
     val longPressAction: () -> Unit = onLongClick ?: { refreshCover() }
     // ImageRequest 只有输入变化时才重建（audit P2-12）：原先写在组合里，每次重组都新建一个
-    val coverRequest = remember(coverUrl, cacheKey, useWriteOnly) {
+    val coverRequest = remember(coverUrl, cacheKey, useWriteOnly, pinCover) {
         ImageRequest.Builder(context)
             .data(coverUrl)
             .memoryCacheKey(cacheKey)
             .diskCacheKey(cacheKey)
             .apply {
+                // 收藏页：让本地 CDN 把这张封面标成 pinned，磁盘水位淘汰时不会被删
+                if (pinCover) addHeader(com.baqian.jmcomic.api.LocalCdn.PIN_HEADER, "1")
                 if (useWriteOnly) {
                     memoryCachePolicy(CachePolicy.WRITE_ONLY)
                     diskCachePolicy(CachePolicy.WRITE_ONLY)

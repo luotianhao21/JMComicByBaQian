@@ -222,6 +222,45 @@ def test_admin_pin_bad_path_400(client):
     assert r.status_code == 400
 
 
+# -- 批量 pin（App 收藏页一屏几十张封面，一次往返搞定）-------------------------
+
+def test_admin_pin_batch_mixed(client, store, make_token):
+    """已缓存的进 paths、未缓存的进 not_cached、非法进 bad，整体 200。"""
+    client.get("/i/" + make_token())
+    r = client.post("/admin/pin", json={
+        "paths": [PATH, "media/albums/999_3x4.jpg", "../etc/passwd"],
+        "pin": 1,
+    })
+    assert r.status_code == 200
+    body = json.loads(r.data)
+    assert body["pin"] is True
+    assert body["pinned"] == 1
+    assert body["paths"] == [PATH]
+    assert body["not_cached"] == ["media/albums/999_3x4.jpg"]
+    assert body["bad"] == ["../etc/passwd"]
+    assert store.get(PATH)["pinned"] == 1
+
+
+def test_admin_pin_batch_unpin(client, store, make_token):
+    client.get("/i/" + make_token())
+    client.post("/admin/pin", json={"paths": [PATH], "pin": 1})
+    assert store.get(PATH)["pinned"] == 1
+    r = client.post("/admin/pin", json={"paths": [PATH], "pin": 0})
+    assert r.status_code == 200
+    assert json.loads(r.data)["pinned"] == 1
+    assert store.get(PATH)["pinned"] == 0
+
+
+def test_admin_pin_batch_empty_400(client):
+    assert client.post("/admin/pin", json={"paths": []}).status_code == 400
+
+
+def test_admin_pin_batch_too_many_400(client):
+    import app as app_mod
+    paths = ["media/albums/%d_3x4.jpg" % i for i in range(app_mod.MAX_PIN_PATHS + 1)]
+    assert client.post("/admin/pin", json={"paths": paths}).status_code == 400
+
+
 # ---------------------------------------------------------------------------
 # 鉴权
 # ---------------------------------------------------------------------------
@@ -246,16 +285,25 @@ def test_admin_pin_requires_key_when_configured(tmp_path):
                        headers={"X-CDN-Key": "k3y"}).status_code == 404  # 还没缓存
 
 
-def test_admin_pin_denied_from_remote_without_key(tmp_path):
+def test_admin_pin_allowed_from_lan_without_key(tmp_path):
+    """没配 cdn.key 时，手机从局域网调 /admin/pin 必须能过（原来只放行回环）。
+
+    这个接口只能给「已在盘上」的路径翻 pin 标志，取不了新图，所以放开是安全的。
+    """
     settings = build_settings(tmp_path)          # 没配 key
-    app, _ = _app(settings, StubFetcher())
+    app, store = _app(settings, StubFetcher())
     client = app.test_client()
-    r = client.post("/admin/pin", json={"path": PATH},
+    token = cdn.encode_token(PATH, SECRET, ttl=600)
+    client.get("/i/" + token)                    # 先让它进缓存
+    r = client.post("/admin/pin", json={"paths": [PATH], "pin": 1},
                     environ_overrides={"REMOTE_ADDR": "10.1.2.3"})
-    assert r.status_code == 403
-    r = client.post("/admin/pin", json={"path": PATH},
-                    environ_overrides={"REMOTE_ADDR": "127.0.0.1"})
-    assert r.status_code == 404                  # 回环放行，只是没缓存
+    assert r.status_code == 200
+    assert json.loads(r.data)["pinned"] == 1
+    assert store.get(PATH)["pinned"] == 1
+    # 未缓存的路径仍然是 404 语义（不取新图）
+    r = client.post("/admin/pin", json={"path": "media/albums/404_3x4.jpg"},
+                    environ_overrides={"REMOTE_ADDR": "10.1.2.3"})
+    assert r.status_code == 404
 
 
 def test_health_never_requires_key(tmp_path):

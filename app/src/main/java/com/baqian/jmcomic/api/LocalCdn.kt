@@ -5,11 +5,15 @@ import android.util.Base64
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.json.JSONObject
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
@@ -59,6 +63,22 @@ object LocalCdn {
 
     private const val PATH_PREFIX = "media/"
 
+    /**
+     * 请求头名：值为 `"1"` 时，[LocalCdnInterceptor] 会给这一张图的 token 打上 `pin`
+     * （服务端 `pinned=1` 的条目永不参与 LRU 淘汰）。
+     *
+     * 收藏页的封面用它：首屏第一次加载就 pin 住，不必等下一轮 `/admin/pin` 补。
+     */
+    const val PIN_HEADER = "X-Pin"
+
+    /** `/admin/pin` 一次最多带多少条（服务端 MAX_PIN_PATHS=1000，这里按 300 分片） */
+    private const val PIN_CHUNK = 300
+
+    private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+
+    /** 进程内已 pin 成功的路径：收藏页反复重组时不重复发请求 */
+    private val pinnedOnce: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
     // 路径字符白名单：与服务端 cdn._SEG_RE 对齐（JM 的路径只用这些字符）
     private val SEGMENT_RE = Regex("^[A-Za-z0-9._-]{1,160}$")
 
@@ -84,6 +104,87 @@ object LocalCdn {
     /** /stats 用：读盘统计比 health 稍慢，给 4 秒 */
     private val statsClient: OkHttpClient by lazy {
         probeClient.newBuilder().callTimeout(4, TimeUnit.SECONDS).build()
+    }
+
+    /** /admin/pin 用：一次几百个路径的批量写，回环网络很快，但别让 UI 等 */
+    private val pinClient: OkHttpClient by lazy {
+        probeClient.newBuilder().callTimeout(6, TimeUnit.SECONDS).build()
+    }
+
+    // ─────────────────────────── pin ───────────────────────────
+
+    /**
+     * 批量设置收藏封面的 pin（`pinned=1` 的条目服务端永不淘汰）。
+     *
+     * 为什么需要它：图片请求走的是 Coil，命中磁盘缓存时**根本不发 HTTP**，
+     * 拦截器里带的 [PIN_HEADER] 也就没机会生效。老用户升级后封面早已缓存，
+     * 只靠拦截器会一直是 `pinned=0`。所以收藏页在列表就绪后再补一次批量调用。
+     *
+     * 语义是**尽力而为**：
+     *  - 还没被缓存过的路径由服务端放进 `not_cached` 返回（首屏很常见），
+     *    这些从 [pinnedOnce] 撤掉，下次进收藏页再试；
+     *  - 网络/服务端报错只打日志，并把本批撤回以便重试，绝不抛给调用方。
+     *
+     * @return 本次服务端真正 pin 成功的条数
+     */
+    suspend fun pinAll(base: String, paths: Collection<String>, pin: Boolean = true): Int =
+        withContext(Dispatchers.IO) {
+            val b = normalizeBase(base)
+            if (b.isEmpty() || paths.isEmpty()) return@withContext 0
+            val want = paths.asSequence()
+                .mapNotNull { p -> runCatching { normalizePath(p) }.getOrNull() }
+                .distinct()
+                .toList()
+            // 已经 pin 过的不用再发（unpin 场景很少，不做去重）
+            val todo = if (pin) want.filter { pinnedOnce.add(it) } else want
+            if (todo.isEmpty()) return@withContext 0
+            // 发送失败要把这一片放回「未 pin」，否则这次失败会被永久记住
+            var ok = 0
+            todo.chunked(PIN_CHUNK).forEach { chunk ->
+                ok += postPin(b, chunk, pin)
+            }
+            if (ok > 0) Log.i(TAG, "pin ${if (pin) "" else "un"}完成 $ok/${todo.size}（共 ${want.size} 条）")
+            ok
+        }
+
+    /** 一次 `/admin/pin` 往返；返回成功条数，异常一律吞掉并回滚 [pinnedOnce] */
+    private fun postPin(base: String, chunk: List<String>, pin: Boolean): Int = try {
+        val json = buildString {
+            append("{\"paths\":[")
+            chunk.forEachIndexed { i, p ->
+                if (i > 0) append(',')
+                append('"').append(jsonEscape(p)).append('"')
+            }
+            append("],\"pin\":").append(if (pin) 1 else 0).append('}')
+        }
+        val req = Request.Builder()
+            .url("$base/admin/pin")
+            .post(json.toRequestBody(JSON_MEDIA))
+            .build()
+        pinClient.newCall(req).execute().use { resp ->
+            val txt = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                Log.w(TAG, "/admin/pin HTTP ${resp.code}，本批 ${chunk.size} 条下次重试")
+                if (pin) pinnedOnce.removeAll(chunk.toSet())
+                return 0
+            }
+            val obj = runCatching { JSONObject(txt) }.getOrNull() ?: run {
+                Log.w(TAG, "/admin/pin 返回不是 JSON，本批下次重试")
+                if (pin) pinnedOnce.removeAll(chunk.toSet())
+                return 0
+            }
+            // 未缓存的条目这次没 pin 上：撤销去重标记，下次进收藏页再试
+            obj.optJSONArray("not_cached")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    arr.optString(i).let { if (it.isNotEmpty()) pinnedOnce.remove(it) }
+                }
+            }
+            obj.optInt("pinned", 0)
+        }
+    } catch (e: Exception) {
+        Log.w(TAG, "/admin/pin 失败(${e.javaClass.simpleName})，本批下次重试")
+        if (pin) pinnedOnce.removeAll(chunk.toSet())
+        0
     }
 
     // ─────────────────────────── token ───────────────────────────

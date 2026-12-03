@@ -134,11 +134,15 @@ class LocalCdnInterceptor(
         if (isDown()) return chain.proceed(request)
 
         val path = LocalCdn.pathOf(url.toString()) ?: return chain.proceed(request)
-        val localUrl = LocalCdn.urlFor(cfgBase, path)
+        // 收藏页的封面请求带 X-Pin: 1 → 这一张首次加载就 pin 住（服务端 pinned=1 永不淘汰）。
+        // 头只在改写这一步读，改写后的请求会把头剥掉，别让它跑到服务端/官方 CDN 上。
+        val pin = request.header(LocalCdn.PIN_HEADER) == "1"
+        val localUrl = LocalCdn.urlFor(cfgBase, path, pin = pin)
         if (localUrl.isEmpty()) return chain.proceed(request)
 
         val rewritten: Request = request.newBuilder()
             .url(localUrl)
+            .removeHeader(LocalCdn.PIN_HEADER)
             .build()
 
         val local: Response = try {

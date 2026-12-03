@@ -229,6 +229,8 @@ fun FavoritesGrid(
                             // 卡片的可点击语义（涟漪/TalkBack）仍然由它内部的 combinedClickable 提供。
                             onLongClick = {},
                             imageLoader = imageLoader,
+                            // 收藏页的封面一律 pin 住：本地 CDN 磁盘到水位淘汰时不会删掉它们
+                            pinCover = true,
                         )
                         if (selectionMode && cell.entity.id in selectedIds) {
                             Icon(

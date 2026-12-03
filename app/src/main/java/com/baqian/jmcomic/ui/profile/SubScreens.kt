@@ -1,6 +1,8 @@
 package com.baqian.jmcomic.ui.profile
 
 import android.widget.Toast
+import com.baqian.jmcomic.api.LocalCdn
+import com.baqian.jmcomic.api.LocalCdnInterceptor
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.geometry.Offset
@@ -178,6 +180,21 @@ fun FavoritesScreen(
     LaunchedEffect(viewKey, gridState) {
         snapshotFlow { gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset }
             .collect { scrollPositions[viewKey] = it }
+    }
+
+    // ── 收藏封面 pin：本地 CDN 磁盘到水位淘汰时，这些封面不该被删 ──
+    // 为什么不能只靠拦截器里的 X-Pin：图片走 Coil，命中磁盘缓存时**完全不发 HTTP**，
+    // 老用户升级后封面早就缓存好了，拦截器根本没机会把它们标成 pinned。
+    // 所以列表就绪后再补一次批量 /admin/pin（一次往返，进程内去重）。
+    // 还没被本地 CDN 取过的封面会进服务端的 not_cached，pinAll 会撤销标记、
+    // 下次进收藏页重试；而这一次的加载本身带 X-Pin，会直接把它 pin 上。
+    val favIdsKey = remember(favs) { favs.joinToString(",") { it.id } }
+    LaunchedEffect(favIdsKey) {
+        if (favs.isEmpty() || !LocalCdnInterceptor.isAvailable()) return@LaunchedEffect
+        val base = LocalCdnInterceptor.currentBase()
+        if (base.isEmpty()) return@LaunchedEffect
+        val ok = LocalCdn.pinAll(base, favs.map { "media/albums/${it.id}_3x4.jpg" })
+        if (ok > 0) android.util.Log.i("FavoritesPin", "收藏封面已 pin $ok 张")
     }
 
     var showFilter by remember { mutableStateOf(false) }

@@ -14,12 +14,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -27,6 +29,8 @@ import androidx.compose.ui.unit.sp
 import coil.ImageLoader
 import coil.compose.AsyncImage
 import coil.compose.LocalImageLoader
+import coil.request.ImageRequest
+import com.baqian.jmcomic.api.LocalCdn
 import com.baqian.jmcomic.ui.components.ComicCardCornerRadius
 import com.baqian.jmcomic.ui.components.ComicCardCoverAspect
 import com.baqian.jmcomic.ui.components.ComicCardTextBlockHeight
@@ -75,7 +79,7 @@ fun FolderCard(
                 when {
                     previews.isEmpty() -> FolderEmptyCover()
                     previews.size < 4 -> AsyncImage(
-                        model = previews.first(),
+                        model = pinnedCoverModel(previews.first()),
                         imageLoader = loader,
                         contentDescription = name,
                         contentScale = ContentScale.Crop,
@@ -137,7 +141,7 @@ private fun FolderMosaic(previews: List<String>, loader: ImageLoader, name: Stri
             Row(modifier = Modifier.fillMaxWidth().weight(1f)) {
                 row.forEach { url ->
                     AsyncImage(
-                        model = url,
+                        model = pinnedCoverModel(url),
                         imageLoader = loader,
                         contentDescription = name,
                         contentScale = ContentScale.Crop,
@@ -146,6 +150,24 @@ private fun FolderMosaic(previews: List<String>, loader: ImageLoader, name: Stri
                 }
             }
         }
+    }
+}
+
+/**
+ * 文件夹预览用的封面请求：带 `X-Pin: 1`，命中本地 CDN 时把这几张 pin 住。
+ *
+ * 文件夹卡片只出现在收藏页，里面的封面也全是收藏项，所以这里无需开关、一律 pin。
+ * 用 `remember(url)` 缓存住请求对象，避免每次重组都新建（与 ComicCard 的处理一致）。
+ */
+@Composable
+private fun pinnedCoverModel(url: String): ImageRequest {
+    val context = LocalContext.current
+    return remember(url) {
+        ImageRequest.Builder(context)
+            .data(url)
+            .addHeader(LocalCdn.PIN_HEADER, "1")
+            .crossfade(true)
+            .build()
     }
 }
 

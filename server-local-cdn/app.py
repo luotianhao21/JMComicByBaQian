@@ -8,7 +8,7 @@
     GET  /               端点清单（curl 一下就知道服务在不在）
 
 鉴权：token 本身是 AES-256-GCM 凭证；``cdn.key`` 非空时额外要求 ``X-CDN-Key``。
-``/admin/pin`` 在没配 key 时只接受回环地址来源。
+``/admin/pin`` 与取图同一套鉴权（配了 key 就要 key，没配就放开 —— 手机在局域网调用）。
 
 状态码约定（App 端依赖它决定是否回落）：
   200 命中/回源成功 · 304 未修改 · 400 token 非法/被篡改/路径非法
@@ -27,8 +27,11 @@ import cdn
 import store as store_mod
 from settings import load_settings
 
-VERSION = "1.1.7"
+VERSION = "1.1.8"
 SERVICE = "jmcdn-local"
+
+# 单次 /admin/pin 批量上限：App 端按 300 分片，这里留一倍余量挡住误用
+MAX_PIN_PATHS = 1000
 
 
 def _etag_match(header, etag):
@@ -177,24 +180,60 @@ def create_app(settings=None, store=None, cache=None, fetcher=None, maintenance=
     # -- 手动 pin --------------------------------------------------------
     @app.route("/admin/pin", methods=["POST", "GET"])
     def admin_pin():
-        denied = _key_denied(allow_loopback=True)
+        """单条 `{"path":...}` 或批量 `{"paths":[...]}` 设置 pin 标记。
+
+        批量是给 App 的收藏页用的：一屏几十上百张封面，单条往返太多。批量语义固定为
+        **尽力而为** —— 非法路径进 `bad`、未缓存进 `not_cached`，其余照常 pin，
+        整体仍然 200；只有「既没给 path 也没给 paths」才是 400。调用方（App）据此
+        把 `not_cached` 里的路径下次再试，而不是把整批当失败重发。
+
+        鉴权与取图一致（`cdn.key` 非空时要 `X-CDN-Key`），**不再限制回环来源**：
+        手机 App 走局域网来调用，限制回环等于这个接口只在服务器本机可用。
+        放宽是安全的 —— 它只能给「已经在盘上的路径」翻 pin 标志，取不了新内容
+        （未缓存一律进 `not_cached`），而图片本身仍由 AES-GCM token 把关。
+        """
+        denied = _key_denied()
         if denied is not None:
             return denied
-        data = request.get_json(silent=True) or {}
-        raw_path = (data.get("path") if isinstance(data, dict) else None) \
-            or request.args.get("path", "")
-        pin_raw = data.get("pin", request.args.get("pin", "1")) if isinstance(data, dict) \
-            else request.args.get("pin", "1")
+        data = request.get_json(silent=True)
+        data = data if isinstance(data, dict) else {}
+        pin_raw = data.get("pin", request.args.get("pin", "1"))
         pin = str(pin_raw).lower() not in ("0", "false", "no", "off", "")
-        try:
-            path = cdn.normalize_path(raw_path)
-        except cdn.PathError as e:
-            return err(400, "bad path: %s" % e)
-        rec = store.get(path)
-        if not rec:
-            return err(404, "path not cached yet", path=path)
-        store.pin(path, pin)
-        return jsonify({"ok": True, "path": path, "pinned": pin,
+
+        raw_paths = data.get("paths")
+        batch = isinstance(raw_paths, list)
+        if raw_paths is None:
+            single = data.get("path") or request.args.get("path", "")
+            raw_paths = [single] if single else []
+        if not isinstance(raw_paths, list):
+            return err(400, "paths must be a list")
+        if not raw_paths:
+            return err(400, "missing path")
+        if len(raw_paths) > MAX_PIN_PATHS:
+            return err(400, "too many paths (max %d)" % MAX_PIN_PATHS)
+
+        pinned, not_cached, bad = [], [], []
+        for raw in raw_paths:
+            try:
+                path = cdn.normalize_path(raw if isinstance(raw, str) else "")
+            except cdn.PathError:
+                bad.append(raw if isinstance(raw, str) else repr(raw))
+                continue
+            if not store.get(path):
+                not_cached.append(path)
+                continue
+            store.pin(path, pin)
+            pinned.append(path)
+
+        # 单条调用保持旧语义：未缓存直接 404，非法路径 400（老调用方按状态码判断）
+        if not batch and not pinned:
+            if bad:
+                return err(400, "bad path: %s" % bad[0])
+            if not_cached:
+                return err(404, "path not cached yet", path=not_cached[0])
+
+        return jsonify({"ok": True, "pin": pin, "pinned": len(pinned),
+                        "paths": pinned, "not_cached": not_cached, "bad": bad,
                         "blobs": store.stats()["blobs"]})
 
     @app.get("/")
