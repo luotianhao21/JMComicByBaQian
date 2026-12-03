@@ -27,7 +27,7 @@ import cdn
 import store as store_mod
 from settings import load_settings
 
-VERSION = "1.1.1"
+VERSION = "1.1.7"
 SERVICE = "jmcdn-local"
 
 

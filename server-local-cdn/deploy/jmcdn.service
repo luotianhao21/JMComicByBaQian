@@ -12,6 +12,13 @@ Group=www-data
 WorkingDirectory=/srv/jmcdn/app
 Environment=PYTHONUNBUFFERED=1
 Environment=JMCDN_CONFIG=/srv/jmcdn/config.json
+# gunicorn >=27 会默认开一个 control socket，路径取自 XDG_RUNTIME_DIR，
+# 未设置时退回 $HOME（www-data 的 home 是 /var/www，不可写）→ 每次启动都往
+# error.log 写一行 `Control server error: Permission denied: '/var/www'`。
+# 给一个真正属于运行用户的 runtime 目录，日志干净，也不在 /srv 里留 socket 文件。
+RuntimeDirectory=jmcdn
+RuntimeDirectoryMode=0750
+Environment=XDG_RUNTIME_DIR=/run/jmcdn
 ExecStart=/srv/jmcdn/venv/bin/gunicorn \
     --workers 2 \
     --threads 8 \

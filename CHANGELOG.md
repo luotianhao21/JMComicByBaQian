@@ -9,6 +9,14 @@
 - **首页搜索每次新搜索回到顶部**：`SearchViewModel` 增加 `searchSeq`，每发起一次搜索自增一次，
   列表据此 `scrollToItem(0)`（只判断 page 不够 —— 从第 1 页再搜第 1 页时 page 不变，列表会停在旧位置）。
 
+### 服务端（server-local-cdn）
+- `/health` 与 `/` 的 `version` 由 `1.1.1` 对齐到 `1.1.7`，部署后能直接看出跑的是哪个构建。
+- `jmcdn.service` 增加 `RuntimeDirectory=jmcdn` + `Environment=XDG_RUNTIME_DIR=/run/jmcdn`：
+  gunicorn ≥27 默认启用 control socket，路径取自 `XDG_RUNTIME_DIR`，缺省回落到 `$HOME`
+  （www-data 的 home 是 `/var/www`，不可写），每次启动都会在 `error.log` 写一行
+  `Control server error: [Errno 13] Permission denied: '/var/www'`。修好后 socket 落在
+  `/run/jmcdn/gunicorn.ctl`，老版本 gunicorn 忽略这两个变量，无副作用。
+
 ## v1.1.5（2026-12-03）
 
 ### 修复
