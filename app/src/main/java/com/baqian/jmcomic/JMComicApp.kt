@@ -30,6 +30,16 @@ class JMComicApp : Application(), ImageLoaderFactory {
         appScope.launch(Dispatchers.IO) { runCatching { api.bootstrap() } }
         // 启动时按缓存上限清理一次（此时阅读器未活跃；上限为 0/未超限则不做任何事）
         val ctx = applicationContext
+        // 登录服务器地址（默认 124.221.150.117）：账号/同步/标签/更新都用它，与图片 CDN 无关
+        appScope.launch(Dispatchers.IO) {
+            runCatching {
+                val p = PreferenceManager(ctx)
+                com.baqian.jmcomic.data.CloudSyncManager.baseUrl = p.getLoginServerUrl()
+                p.loginServerUrl.collect { url ->
+                    com.baqian.jmcomic.data.CloudSyncManager.baseUrl = url.ifEmpty { com.baqian.jmcomic.api.LOGIN_SERVER_BASE }
+                }
+            }
+        }
         appScope.launch(Dispatchers.IO) {
             CacheManager.evictIfNeeded(ctx, PreferenceManager(ctx).cacheMaxBytes.first())
         }
@@ -88,6 +98,9 @@ class JMComicApp : Application(), ImageLoaderFactory {
             .build()
         return ImageLoader.Builder(this)
             .okHttpClient(client)
+            // 官方 CDN 的响应头是 `must-revalidate`；Coil 默认 respectCacheHeaders=true 会
+            // 每次加载都回源校验，等于「明明缓存过还要打网络」。关掉后严格按本地磁盘缓存命中。
+            .respectCacheHeaders(false)
             .memoryCache(MemoryCache.Builder(this).maxSizePercent(0.25).build())
             .diskCache(DiskCache.Builder().directory(cacheDir.resolve(CacheManager.DIR_COVER)).maxSizeBytes(coilCap).build())
             .crossfade(true)
@@ -104,6 +117,7 @@ class JMComicApp : Application(), ImageLoaderFactory {
             .build()
         ImageLoader.Builder(this)
             .okHttpClient(client)
+            .respectCacheHeaders(false)
             .memoryCache(MemoryCache.Builder(this).maxSizePercent(0.15).build())
             .diskCache(DiskCache.Builder().directory(cacheDir.resolve(CacheManager.DIR_FAVORITE)).maxSizeBytes(coilCap).build())
             .crossfade(true)
@@ -139,6 +153,7 @@ class JMComicApp : Application(), ImageLoaderFactory {
             .build()
         ImageLoader.Builder(this)
             .okHttpClient(client)
+            .respectCacheHeaders(false)
             .memoryCache(MemoryCache.Builder(this).maxSizeBytes(8 * 1024 * 1024).build())
             .diskCache(DiskCache.Builder().directory(cacheDir.resolve(CacheManager.DIR_READER)).maxSizeBytes(coilCap).build())
             .crossfade(true)

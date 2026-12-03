@@ -54,6 +54,9 @@ class PreferenceManager(private val ctx: Context) {
             "http://42.194.194.77/jm",
             "http://124.221.150.117/jm",
         )
+        // 登录服务器（账号 / 云同步 / 标签 / 云端更新）—— 与「图片 CDN」无关
+        val KEY_LOGIN_SERVER_URL = stringPreferencesKey("login_server_url")
+        // 旧的 API 代理配置（v1.1.3 起已停用，仅保留 key 以兼容老数据）
         val KEY_SERVER_URL = stringPreferencesKey("server_url")
         val KEY_SERVER_ENABLED = booleanPreferencesKey("server_enabled")
 
@@ -102,6 +105,9 @@ class PreferenceManager(private val ctx: Context) {
     val serverUrl: Flow<String> = ctx.dataStore.data.map { it[KEY_SERVER_URL] ?: DEFAULT_SERVER_URL }
     /** 是否允许使用服务端（关闭 = 强制直连 JM） */
     val serverEnabled: Flow<Boolean> = ctx.dataStore.data.map { it[KEY_SERVER_ENABLED] ?: true }
+    val loginServerUrl: Flow<String> = ctx.dataStore.data.map {
+        (it[KEY_LOGIN_SERVER_URL] ?: com.baqian.jmcomic.api.LOGIN_SERVER_BASE).trimEnd('/')
+    }
     val localCdnUrl: Flow<String> = ctx.dataStore.data.map { it[KEY_LOCAL_CDN_URL] ?: DEFAULT_LOCAL_CDN_URL }
     val localCdnEnabled: Flow<Boolean> = ctx.dataStore.data.map { it[KEY_LOCAL_CDN_ENABLED] ?: true }
     val updateChannel: Flow<String> = ctx.dataStore.data.map { it[KEY_UPDATE_CHANNEL] ?: "stable" }
@@ -134,6 +140,14 @@ class PreferenceManager(private val ctx: Context) {
     // ── 自建服务端读写 ──
     suspend fun setServerUrl(u: String) { ctx.dataStore.edit { it[KEY_SERVER_URL] = u.trim() } }
     suspend fun setServerEnabled(e: Boolean) { ctx.dataStore.edit { it[KEY_SERVER_ENABLED] = e } }
+    suspend fun setLoginServerUrl(u: String) {
+        val v = u.trim().trimEnd('/')
+        ctx.dataStore.edit { it[KEY_LOGIN_SERVER_URL] = v }
+        com.baqian.jmcomic.data.CloudSyncManager.baseUrl = v.ifEmpty { com.baqian.jmcomic.api.LOGIN_SERVER_BASE }
+    }
+    suspend fun getLoginServerUrl(): String =
+        (ctx.dataStore.data.first()[KEY_LOGIN_SERVER_URL] ?: com.baqian.jmcomic.api.LOGIN_SERVER_BASE).trimEnd('/')
+
     suspend fun setLocalCdnUrl(u: String) { ctx.dataStore.edit { it[KEY_LOCAL_CDN_URL] = u } }
     suspend fun setLocalCdnEnabled(e: Boolean) { ctx.dataStore.edit { it[KEY_LOCAL_CDN_ENABLED] = e } }
     suspend fun getLocalCdnUrl(): String = ctx.dataStore.data.first()[KEY_LOCAL_CDN_URL] ?: DEFAULT_LOCAL_CDN_URL

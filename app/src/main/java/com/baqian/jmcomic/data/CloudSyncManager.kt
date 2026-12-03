@@ -30,7 +30,13 @@ data class CloudSyncMeta(val size: Long, val updatedAt: String)
  */
 object CloudSyncManager {
     /** 后台地址（nginx 80 端口按 IP 精确匹配反代到 gunicorn） */
-    const val BASE_URL = com.baqian.jmcomic.api.LOGIN_SERVER_BASE
+    /**
+     * 登录服务器地址（账号 / 云同步 / 标签 / 更新）。
+     * 可在设置里改，默认 [com.baqian.jmcomic.api.LOGIN_SERVER_BASE]；
+     * 由 JMComicApp 启动时从偏好读取，[com.baqian.jmcomic.data.local.PreferenceManager.setLoginServerUrl] 写入时同步更新。
+     */
+    @Volatile
+    var baseUrl: String = com.baqian.jmcomic.api.LOGIN_SERVER_BASE
 
     private val JSON = "application/json; charset=utf-8".toMediaType()
     private val gson = Gson()
@@ -85,7 +91,7 @@ object CloudSyncManager {
                     "email" to email, "machine_code" to machineCode,
                     "app_version" to appVersion, "platform" to "android"
                 )).toRequestBody(JSON)
-                val req = Request.Builder().url("$BASE_URL/api/register").post(body).build()
+                val req = Request.Builder().url("$baseUrl/api/register").post(body).build()
                 client.newCall(req).execute().use { resp ->
                     val text = resp.body?.string()
                     if (!resp.isSuccessful) return@withContext Result.failure(Exception(errBody(text)))
@@ -103,7 +109,7 @@ object CloudSyncManager {
                     "username" to username, "password" to password,
                     "machine_code" to machineCode, "app_version" to appVersion, "platform" to "android"
                 )).toRequestBody(JSON)
-                val req = Request.Builder().url("$BASE_URL/api/login").post(body).build()
+                val req = Request.Builder().url("$baseUrl/api/login").post(body).build()
                 client.newCall(req).execute().use { resp ->
                     val text = resp.body?.string()
                     if (!resp.isSuccessful) return@withContext Result.failure(Exception(errBody(text)))
@@ -120,7 +126,7 @@ object CloudSyncManager {
                 val body = gson.toJson(mapOf(
                     "machine_code" to machineCode, "app_version" to appVersion, "platform" to "android"
                 )).toRequestBody(JSON)
-                val b = Request.Builder().url("$BASE_URL/api/device").post(body)
+                val b = Request.Builder().url("$baseUrl/api/device").post(body)
                 if (!token.isNullOrEmpty()) b.header("Authorization", "Bearer $token")
                 client.newCall(b.build()).execute().use { /* 忽略结果 */ }
             } catch (_: Exception) { }
@@ -135,7 +141,7 @@ object CloudSyncManager {
                     .addFormDataPart("file", "backup.zip",
                         zipBytes.toRequestBody("application/zip".toMediaType()))
                     .build()
-                val req = Request.Builder().url("$BASE_URL/api/sync/upload")
+                val req = Request.Builder().url("$baseUrl/api/sync/upload")
                     .header("Authorization", "Bearer $token").post(part).build()
                 client.newCall(req).execute().use { resp ->
                     val text = resp.body?.string()
@@ -152,7 +158,7 @@ object CloudSyncManager {
     suspend fun downloadBackup(token: String): Result<ByteArray> =
         withContext(Dispatchers.IO) {
             try {
-                val req = Request.Builder().url("$BASE_URL/api/sync/download")
+                val req = Request.Builder().url("$baseUrl/api/sync/download")
                     .header("Authorization", "Bearer $token").get().build()
                 client.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@withContext Result.failure(Exception(errBody(resp.body?.string())))
@@ -164,7 +170,7 @@ object CloudSyncManager {
     suspend fun fetchMeta(token: String): Result<CloudSyncMeta?> =
         withContext(Dispatchers.IO) {
             try {
-                val req = Request.Builder().url("$BASE_URL/api/sync/meta")
+                val req = Request.Builder().url("$baseUrl/api/sync/meta")
                     .header("Authorization", "Bearer $token").get().build()
                 client.newCall(req).execute().use { resp ->
                     val text = resp.body?.string()

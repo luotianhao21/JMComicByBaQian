@@ -239,7 +239,7 @@ fun MainApp(prefs: PreferenceManager, repo: DataRepository) {
             composable(Routes.TAGS_FAVORITES) { TagsFavoritesScreen(repo,{nav.popBackStack()}) }
             composable(Routes.HISTORY) { HistoryScreen(repo,{nav.navigate(Routes.comicDetail(it))},{nav.popBackStack()}) }
             composable(Routes.THEME) { ThemeSettingsScreen(prefs,{nav.popBackStack()}) }
-            composable(Routes.SETTINGS) { SettingsScreen(prefs,repo,{nav.popBackStack()},{nav.navigate(Routes.CACHE_SETTINGS)},{nav.navigate(Routes.THEME)},{nav.navigate(Routes.SETUP)},onLocalCdnClick={nav.navigate(Routes.LOCAL_CDN)},onUpdateClick={nav.navigate(Routes.UPDATE)},serverEpoch = serverEpoch) }
+            composable(Routes.SETTINGS) { SettingsScreen(prefs,repo,{nav.popBackStack()},{nav.navigate(Routes.CACHE_SETTINGS)},{nav.navigate(Routes.THEME)},onLocalCdnClick={nav.navigate(Routes.LOCAL_CDN)},onUpdateClick={nav.navigate(Routes.UPDATE)}) }
             composable(Routes.SETUP) { ServerSetupScreen(prefs, onSaved = { serverEpoch++ }, onBack = { nav.popBackStack() }) }
             composable(Routes.CACHE_SETTINGS) { CacheSettingsScreen(prefs,{nav.popBackStack()}) }
             composable(Routes.LOCAL_CDN) { com.baqian.jmcomic.ui.profile.LocalCdnScreen(prefs){nav.popBackStack()} }

@@ -29,13 +29,19 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onCacheClick: () -> Unit,
     onThemeClick: () -> Unit,
-    onServerClick: () -> Unit = {},
     onLocalCdnClick: () -> Unit = {},
     onUpdateClick: () -> Unit = {},
-    serverEpoch: Int = 0,
 ) {
     val api = JMComicApp.instance.api
-    val serverUrl by prefs.serverUrl.collectAsState(initial = PreferenceManager.DEFAULT_SERVER_URL)
+    // ── 登录服务器（账号 / 云同步 / 标签 / 云端更新）──
+    // 注意：这不是「API 代理」，图片不走它；图片只来自 本地缓存 → 本地 CDN → JM 官方 CDN
+    val loginServerUrl by prefs.loginServerUrl.collectAsState(initial = com.baqian.jmcomic.api.LOGIN_SERVER_BASE)
+    var loginTesting by remember { mutableStateOf(false) }
+    var loginTestText by remember { mutableStateOf<String?>(null) }
+    var loginTestOk by remember { mutableStateOf(true) }
+    var showLoginEdit by remember { mutableStateOf(false) }
+    var loginEditText by remember { mutableStateOf(loginServerUrl) }
+    var loginResetTip by remember { mutableStateOf(false) }
     val localCdnUrl by prefs.localCdnUrl.collectAsState(initial = PreferenceManager.DEFAULT_LOCAL_CDN_URL)
     val localCdnEnabled by prefs.localCdnEnabled.collectAsState(initial = true)
     // 本地 CDN 探活结果（后台每 30~60s 更新一次），这里 3s 轮询读取即可
@@ -46,19 +52,41 @@ fun SettingsScreen(
             kotlinx.coroutines.delay(3000)
         }
     }
-    val serverEnabled by prefs.serverEnabled.collectAsState(initial = true)
-    // 真正生效的线路在 api.mode（运行态），偏好里的 address/enabled 只是配置。
-    // 旧实现读偏好，于是“改了地址”或“已自动降级直连”时 UI 说谎（P0-2）
-    var apiMode by remember { mutableStateOf(api.mode) }
-    var serverTesting by remember { mutableStateOf(false) }
-    var serverTestText by remember { mutableStateOf<String?>(null) }
-    var serverTestOk by remember { mutableStateOf(true) }
-    var serverResetTip by remember { mutableStateOf(false) }
-    var serverResetOk by remember { mutableStateOf(true) }
-    // 配置上“想走代理”与运行态不同，用于给出一句解释
-    val configuredProxy = serverEnabled && serverUrl.isNotBlank()
-    val proxyMode = apiMode == JMComicAPI.ApiMode.PROXY
     val scope = rememberCoroutineScope()
+
+    // 登录服务器地址编辑
+    if (showLoginEdit) {
+        AlertDialog(
+            onDismissRequest = { showLoginEdit = false },
+            title = { Text("登录服务器地址") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = loginEditText,
+                        onValueChange = { loginEditText = it },
+                        singleLine = true,
+                        label = { Text("例如 http://124.221.150.117") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        "只影响登录/云同步/标签/更新；图片始终来自本地缓存、本地 CDN 或 JM 官方 CDN。",
+                        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        prefs.setLoginServerUrl(loginEditText.trim())
+                        loginTestText = null
+                        showLoginEdit = false
+                    }
+                }) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { showLoginEdit = false }) { Text("取消") } }
+        )
+    }
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
     val toolbarEnabled by prefs.pagToolbarEnabled.collectAsState(initial = true)
     val descramble by prefs.descrambleMethod.collectAsState(initial = 0)
@@ -73,10 +101,6 @@ fun SettingsScreen(
             try { jmUsername = prefs.getUserInfoJson().let { if (it.isNotEmpty()) com.google.gson.Gson().fromJson(it, com.baqian.jmcomic.data.model.UserInfo::class.java)?.username ?: "" else "" } } catch (_: Exception) {}
         } else { jmUsername = "" }
     }
-
-    // 进页面读一次运行态；从「修改服务器地址」返回（serverEpoch 变化）时再读一次，
-    // 否则改了线路回到设置页仍显示旧模式，用户会以为没生效（P0-2）
-    LaunchedEffect(serverEpoch) { apiMode = api.mode }
 
     if (showLoginDialog) {
         JmLoginDialog(
@@ -143,73 +167,61 @@ fun SettingsScreen(
 
             HorizontalDivider()
 
-            // ── 服务端（可选的自建 API 代理；默认直连 JM，不经过任何公网中转）──
-            SectionTitle("服务端")
+            // ── 登录服务器（账号 / 云同步 / 标签 / 云端更新；与图片无关）──
+            SectionTitle("登录服务器")
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    // 当前生效线路（读 api.mode，不是偏好）
                     Row(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Filled.Dns, null, modifier = Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
+                        Icon(Icons.Filled.Cloud, null, modifier = Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("当前线路", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                            Text("当前地址", fontSize = 15.sp, fontWeight = FontWeight.Medium)
                             Text(
-                                // 代理态显示实际服务地址；直连态说清楚是官方线路
-                                if (proxyMode) serverUrl else "直连 JM 官方线路（未使用代理）",
-                                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                                loginServerUrl, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                             )
-                            // 配了服务器却没走代理 = 探活失败已自动降级，必须解释一句，否则用户以为配置无效
-                            if (!proxyMode && configuredProxy) {
-                                Text(
-                                    "服务器暂不可用，已自动直连",
-                                    fontSize = 11.sp, color = MaterialTheme.colorScheme.error
-                                )
-                            }
+                            Text(
+                                "用于登录、云端同步、标签与检查更新；图片不经过它",
+                                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                         Text(
-                            if (proxyMode) "代理" else "直连",
+                            if (loginServerUrl == com.baqian.jmcomic.api.LOGIN_SERVER_BASE) "默认" else "自定义",
                             fontSize = 12.sp, color = MaterialTheme.colorScheme.primary
                         )
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.12f))
-                    // 修改服务器地址
-                    Row(
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { onServerClick() }.padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("修改服务器地址", fontSize = 15.sp, modifier = Modifier.weight(1f))
-                        Icon(Icons.Filled.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    // 测试连接（内联显示结果与耗时）
+                    // 修改地址
                     Row(
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                            .clickable(enabled = !serverTesting) {
-                                serverTesting = true; serverTestText = null; serverResetTip = false
+                            .clickable { loginEditText = loginServerUrl; showLoginEdit = true }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("修改地址", fontSize = 15.sp, modifier = Modifier.weight(1f))
+                        Icon(Icons.Filled.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    // 测试连通（打 /health，与 App 实际用的是同一个地址）
+                    Row(
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            .clickable(enabled = !loginTesting) {
+                                loginTesting = true; loginTestText = null; loginResetTip = false
                                 scope.launch {
                                     val t0 = android.os.SystemClock.elapsedRealtime()
-                                    // 判定基准是“运行态是不是代理”，不是偏好：
-                                    // 配置了地址但已降级直连时，探服务器地址毫无意义，必须测真实线路（P1-19）
-                                    val useProxy = api.mode == JMComicAPI.ApiMode.PROXY && serverUrl.isNotBlank()
-                                    val ok = if (useProxy) {
-                                        // 代理态探 {url}/jm/health；成功即保持代理
-                                        runCatching { api.applyServerUrl(serverUrl) }.getOrDefault(false)
-                                    } else {
-                                        // 直连态必须真打一次业务接口。bootstrap() 的契约是“永远返回可用模式”
-                                        // （失败也 enterDirect），拿它当体检结果会给出假绿勾
-                                        val data = runCatching { api.getComicLatest(1) }.getOrNull()
-                                        // 有 body 且不是错误对象才算通；全线路挂掉时 parse 返回 null
-                                        data != null && data.isNotEmpty() && data["error"] == null && data["errors"] == null
-                                    }
+                                    val url = loginServerUrl.trimEnd('/') + "/health"
+                                    val ok = runCatching {
+                                        val c = okhttp3.OkHttpClient.Builder()
+                                            .connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+                                            .readTimeout(4, java.util.concurrent.TimeUnit.SECONDS).build()
+                                        c.newCall(okhttp3.Request.Builder().url(url).build()).execute().use { it.isSuccessful }
+                                    }.getOrDefault(false)
                                     val ms = android.os.SystemClock.elapsedRealtime() - t0
-                                    serverTestOk = ok
-                                    serverTestText = (if (ok) "✓ " else "✗ ") + (if (useProxy) "服务器" else "直连 JM") +
-                                        (if (ok) "可用" else "不可用") + " · ${ms}ms"
-                                    // 测试可能改变运行态（代理成功后切 PROXY / 降级为直连），刷新展示
-                                    apiMode = api.mode
-                                    serverTesting = false
+                                    loginTestOk = ok
+                                    loginTestText = (if (ok) "✓ 可用" else "✗ 不可用") + " · ${ms}ms"
+                                    loginTesting = false
                                 }
                             }
                             .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -217,11 +229,10 @@ fun SettingsScreen(
                     ) {
                         Text("测试连接", fontSize = 15.sp, modifier = Modifier.weight(1f))
                         when {
-                            serverTesting -> CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            serverTestText != null -> Text(
-                                serverTestText!!,
-                                fontSize = 12.sp,
-                                color = if (serverTestOk) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                            loginTesting -> CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            loginTestText != null -> Text(
+                                loginTestText!!, fontSize = 12.sp,
+                                color = if (loginTestOk) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
                             )
                             else -> Icon(Icons.Filled.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -229,35 +240,23 @@ fun SettingsScreen(
                     // 恢复默认
                     Row(
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                            .clickable(enabled = !serverTesting) {
-                                serverTesting = true
+                            .clickable {
                                 scope.launch {
-                                    prefs.setServerUrl(PreferenceManager.DEFAULT_SERVER_URL)
-                                    prefs.setServerEnabled(true)
-                                    // 同 P0-1：只写偏好不生效，必须就地应用
-                                    val ok = runCatching { api.applyServerUrl(PreferenceManager.DEFAULT_SERVER_URL) }.getOrDefault(false)
-                                    apiMode = api.mode
-                                    serverTestText = null
-                                    serverResetTip = true
-                                    serverResetOk = ok
-                                    serverTesting = false
+                                    prefs.setLoginServerUrl(com.baqian.jmcomic.api.LOGIN_SERVER_BASE)
+                                    loginResetTip = true
                                 }
                             }
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("恢复默认", fontSize = 15.sp, modifier = Modifier.weight(1f))
-                        when {
-                            serverResetTip && serverResetOk -> Text("已恢复默认地址", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
-                            // 默认地址也连不上时必须说清楚，别让用户以为“恢复默认就好了”
-                            serverResetTip -> Text("已恢复默认，但服务器当前不可用（已直连 JM）", fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
-                            else -> Text(PreferenceManager.DEFAULT_SERVER_URL, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
+                        Text(
+                            if (loginResetTip) "已恢复默认" else com.baqian.jmcomic.api.LOGIN_SERVER_BASE,
+                            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
-
-            HorizontalDivider()
 
             // ── 本地 CDN（局域网大硬盘缓存，v1.1.1）──
             SectionTitle("本地 CDN")

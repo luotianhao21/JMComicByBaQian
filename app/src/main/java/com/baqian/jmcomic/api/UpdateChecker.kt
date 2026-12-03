@@ -126,7 +126,7 @@ object UpdateChecker {
         val channel = runCatching { prefs.updateChannel.first() }.getOrDefault("stable").ifEmpty { "stable" }
 
         val url = try {
-            LOGIN_SERVER_BASE.trimEnd('/').toHttpUrl().newBuilder()
+            com.baqian.jmcomic.data.CloudSyncManager.baseUrl.trimEnd('/').toHttpUrl().newBuilder()
                 .addPathSegments("api/update/check")
                 .addQueryParameter("version_code", versionCode.toString())
                 .addQueryParameter("channel", channel)

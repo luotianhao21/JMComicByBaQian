@@ -247,7 +247,7 @@ class FavoritesRepository(private val repo: DataRepository, private val ctx: Con
         try {
             val mc = machineCode()
             if (mc.isEmpty()) return@withContext null
-            val url = "$LOGIN_SERVER_BASE/api/tags/stats?machine=" +
+            val url = "${com.baqian.jmcomic.data.CloudSyncManager.baseUrl}/api/tags/stats?machine=" +
                 java.net.URLEncoder.encode(mc, "UTF-8")
             val req = Request.Builder().url(url).get().build()
             client.newCall(req).execute().use { resp ->
@@ -276,7 +276,7 @@ class FavoritesRepository(private val repo: DataRepository, private val ctx: Con
                 "items" to items.map { (id, tags) -> mapOf("comic_id" to id, "tags" to tags) }
             )
             val body = gson.toJson(payload).toRequestBody("application/json; charset=utf-8".toMediaType())
-            val req = Request.Builder().url("$LOGIN_SERVER_BASE/api/tags/sync").post(body).build()
+            val req = Request.Builder().url("${com.baqian.jmcomic.data.CloudSyncManager.baseUrl}/api/tags/sync").post(body).build()
             client.newCall(req).execute().use { it.isSuccessful }
         } catch (_: Exception) {
             false
