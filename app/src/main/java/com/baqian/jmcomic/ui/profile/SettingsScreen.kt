@@ -135,7 +135,7 @@ fun SettingsScreen(
 
             HorizontalDivider()
 
-            // ── 服务端（自定义服务器 / 直连线路）──
+            // ── 服务端（可选的自建 API 代理；默认直连 JM，不经过任何公网中转）──
             SectionTitle("服务端")
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -150,7 +150,7 @@ fun SettingsScreen(
                             Text("当前线路", fontSize = 15.sp, fontWeight = FontWeight.Medium)
                             Text(
                                 // 代理态显示实际服务地址；直连态说清楚是官方线路
-                                if (proxyMode) serverUrl else "直连 JM 官方线路",
+                                if (proxyMode) serverUrl else "直连 JM 官方线路（未使用代理）",
                                 fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             // 配了服务器却没走代理 = 探活失败已自动降级，必须解释一句，否则用户以为配置无效

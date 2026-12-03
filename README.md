@@ -2,8 +2,8 @@
 
 一个用 Kotlin + Jetpack Compose 写的 JMComic 第三方客户端，自带「可自定义服务端」与「自建图片 CDN / 定时同步」能力。
 
-> 与本仓库同时发布的还有服务端（[`server/`](server)），可以把它当成 App 的加速层：
-> App 优先走自建服务端（多线路 failover + 本地图片缓存），服务端挂了自动回落到官方线路，用户无感。
+> 图片只来自三处：**App 本地缓存 → 本地 CDN（局域网）→ JM 官方 CDN**。
+> 公网服务端（`server_backend/`）只负责账号、云同步、标签与云端更新，不代理图片。
 
 ## 功能
 
@@ -67,7 +67,7 @@ echo "sdk.dir=/path/to/Android/Sdk" > local.properties
 │       │   ├── ui/          首页 / 分类 / 搜索 / 详情 / 阅读 / 我的 / 设置
 │       │   └── ...
 │       └── test/            JVM 单元测试（URL 规则）
-├── server/                  公网图片 CDN + JM API 代理（Flask + SQLite + 同步 worker）
+├── server/                  自建图片 CDN + JM API 代理（可选，自己搭才需要）
 ├── server-local-cdn/        局域网本地 CDN（加密取图、内容寻址、LRU 淘汰）
 ├── server_backend/          登录 / 云同步 / 标签 / 云端更新的服务端
 │   ├── app.py               HTTP 接口

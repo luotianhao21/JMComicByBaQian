@@ -143,6 +143,16 @@ fun SplashScreen(
             val savedUrl = prefs.getServerUrl()
             if (savedUrl.isNotBlank()) url = savedUrl
 
+            // v1.1.3：公网代理下线后，默认就是直连 JM（图片走本地缓存/本地 CDN/官方 CDN）。
+            // 没配地址 = 不需要任何表单，直接进首页；「自定义服务器」只在设置里作为可选项。
+            if (savedUrl.isBlank()) {
+                status = "正在连接 JM…"
+                withTimeoutOrNull(left()) { api.bootstrap() }
+                if (!done) runCatching { prefs.setSetupDone(true) }
+                finishAndEnter("已连接 JM")
+                return@runCatching
+            }
+
             if (!done) {
                 phase = Phase.WELCOME
                 status = "可直接开始，或填写自建服务器地址"

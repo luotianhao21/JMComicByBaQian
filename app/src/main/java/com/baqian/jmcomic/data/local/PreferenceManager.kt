@@ -44,15 +44,19 @@ class PreferenceManager(private val ctx: Context) {
         val KEY_MACHINE_CODE = stringPreferencesKey("machine_code")
         val KEY_LAST_SYNC_AT = longPreferencesKey("last_sync_at")
         // ── 自建服务端（v1.1）：默认走代理，不可用时 API 层自动降级直连 ──
-        // v1.1.2：旧的 42.194.194.77 已无法从公网访问（安全组/实例不可用），
-        // API 代理与图片 CDN 一起迁到 124.221.150.117（与登录服同机，nginx 前缀 /jm/）
-        const val DEFAULT_SERVER_URL = "http://124.221.150.117/jm"
-        /** 旧默认值：已在设备上保存过它的话，启动时自动迁移到新地址 */
-        const val LEGACY_SERVER_URL = "http://42.194.194.77/jm"
+        // v1.1.3：公网服务端不再提供 API 代理 / 图片 CDN（只保留账号、云同步、标签、更新）。
+        // 因此默认「不配置服务端」= 直连 JM；图片来源固定为三处：
+        //   ① App 本地 Coil 磁盘缓存  ② 本地 CDN（192.168.3.2）  ③ JM 官方 CDN
+        // 「自定义服务端」作为可选能力保留：用户自己搭了代理仍可在设置里填。
+        const val DEFAULT_SERVER_URL = ""
+        /** 历史默认值：设备上存过这些地址的，启动时自动清空（对应服务已下线） */
+        val LEGACY_SERVER_URLS = setOf(
+            "http://42.194.194.77/jm",
+            "http://124.221.150.117/jm",
+        )
         val KEY_SERVER_URL = stringPreferencesKey("server_url")
         val KEY_SERVER_ENABLED = booleanPreferencesKey("server_enabled")
-        // 是否已完成过一次线路配置。不能用“地址是否为空”代替：getServerUrl() 恒返回默认地址，
-        // 首装用户永远被当成“配过但连不上”，既慢又会先报红（见 AUDIT-UI P1-3）
+
         val KEY_SETUP_DONE = booleanPreferencesKey("setup_done")
         // ── 本地 CDN（v1.1.1）：局域网大硬盘缓存服务，不可达时自动回落公开 CDN ──
         const val DEFAULT_LOCAL_CDN_URL = "http://192.168.3.2:8091"
