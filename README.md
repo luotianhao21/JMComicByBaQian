@@ -24,7 +24,10 @@
 
 - 本地收藏夹（无上限、可建文件夹、批量管理、置顶、移到最前、回收站）
 - 标签收藏、观看历史
-- 云端同步（可选，配合自建服务端）
+- 云端同步（可选，配合登录服）
+- 收藏文件树 + 标签筛选 + 拖拽整理
+- 本子号搜索（`jm123456` / `123456`）
+- 云端更新（登录服下发，下载校验后安装）
 
 **自定义服务端**
 
@@ -64,7 +67,9 @@ echo "sdk.dir=/path/to/Android/Sdk" > local.properties
 │       │   ├── ui/          首页 / 分类 / 搜索 / 详情 / 阅读 / 我的 / 设置
 │       │   └── ...
 │       └── test/            JVM 单元测试（URL 规则）
-├── server/                  自建服务端（Flask + SQLite + 同步 worker）
+├── server/                  公网图片 CDN + JM API 代理（Flask + SQLite + 同步 worker）
+├── server-local-cdn/        局域网本地 CDN（加密取图、内容寻址、LRU 淘汰）
+├── server_backend/          登录 / 云同步 / 标签 / 云端更新的服务端
 │   ├── app.py               HTTP 接口
 │   ├── jmapi.py             JM 上游客户端（线路轮换 / 加解密 / 空页判定）
 │   ├── imgsvc.py            图片落盘、过期、磁盘淘汰

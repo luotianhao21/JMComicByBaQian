@@ -1,0 +1,32 @@
+[Unit]
+Description=JMComic local CDN (encrypted image cache, Flask + gunicorn)
+Documentation=file:/srv/jmcdn/app/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# install.sh 会按实际参数改写下面三行（User / WorkingDirectory / bind）
+User=www-data
+Group=www-data
+WorkingDirectory=/srv/jmcdn/app
+Environment=PYTHONUNBUFFERED=1
+Environment=JMCDN_CONFIG=/srv/jmcdn/config.json
+ExecStart=/srv/jmcdn/venv/bin/gunicorn \
+    --workers 2 \
+    --threads 8 \
+    --bind 0.0.0.0:8091 \
+    --timeout 120 \
+    --graceful-timeout 30 \
+    --keep-alive 10 \
+    --access-logfile /srv/jmcdn/logs/access.log \
+    --error-logfile /srv/jmcdn/logs/error.log \
+    --capture-output \
+    "wsgi:application"
+Restart=always
+RestartSec=3
+# 大磁盘机器上 io 是常态负载，不要因为启动慢被 systemd 掐掉
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target

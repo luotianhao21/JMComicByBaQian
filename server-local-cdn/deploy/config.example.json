@@ -1,0 +1,42 @@
+{
+  "cdn": {
+    "secret": "jmbq-local-cdn-2026-1203-9f3c1a7b",
+    "token_skew": 300,
+    "key": ""
+  },
+  "server": {
+    "host": "0.0.0.0",
+    "port": 8091,
+    "concurrency": 8,
+    "gunicorn_workers": 2,
+    "gunicorn_threads": 8,
+    "fetch_deadline": 30.0
+  },
+  "paths": {
+    "root": "/srv/jmcdn/data"
+  },
+  "upstream": {
+    "hosts": [
+      "https://cdn-msp.jmdanjonproxy.vip",
+      "https://cdn-msp.jmdanjonproxy.xyz",
+      "https://cdn-msp2.jmapiproxy1.cc",
+      "https://cdn-msp3.jmapiproxy3.cc",
+      "https://cdn-msp12.jmdanjonproxy.xyz"
+    ],
+    "connect_timeout": 5.0,
+    "read_timeout": 20.0,
+    "max_bytes": 12582912,
+    "cooldown": 120,
+    "per_host_rps": 8,
+    "user_agent": "okhttp/4.12.0",
+    "allow_content_types": ["image/"]
+  },
+  "cache": {
+    "water_pct": 88,
+    "target_pct": 78,
+    "min_free_mb": 1024,
+    "evict_interval": 300,
+    "evict_batch": 200,
+    "max_age": 604800
+  }
+}

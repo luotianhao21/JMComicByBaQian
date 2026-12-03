@@ -11,7 +11,7 @@ import com.google.gson.Gson
 class DataRepository(ctx: Context) {
     private val api get() = JMComicApp.instance.api
     private val prefs = PreferenceManager(ctx)
-    val db = Room.databaseBuilder(ctx.applicationContext, AppDatabase::class.java, "jmcomic.db").addMigrations(MIGRATION_2_3, MIGRATION_3_4).fallbackToDestructiveMigration().build()
+    val db = Room.databaseBuilder(ctx.applicationContext, AppDatabase::class.java, "jmcomic.db").addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).fallbackToDestructiveMigration().build()
     private val gson = Gson()
 
     /** 最近一次 /promote 返回的首页板块（含各板块内联漫画），供“查看更多”页直接复用，保证与首页横向预览一致。 */
@@ -185,6 +185,28 @@ class DataRepository(ctx: Context) {
         return list to total
     }
 
+    /**
+     * 搜索（带 redirect_aid）。与 [searchComic] 同链路、同重试策略，只是多返回一个 id。
+     *
+     * 为什么需要：官方 `/search` 对本子号查询会返回 `content:[]` + `redirect_aid:"1494625"`，
+     * 只认 content 的老逻辑会把它当成「无结果」。这里把 redirect_aid 透给 UI，
+     * 让搜索页直接跳详情，而不是让用户对着一张空网格发呆。
+     *
+     * 为什么返回 Triple 而不是改 [searchComic] 的 Pair：设置页/分类页等既有调用点
+     * 都在解构 Pair，改签名会连锁改动（本次改动范围要收敛）。
+     *
+     * 重试条件：只要 api 解析出非 null 就算成功（哪怕 content 与 redirect 都为空）。
+     * 不能学旧写法按「内容非空」判失败 —— “真的没结果”是合法答案，
+     * 那样会让每次空搜索白白多打 3 次请求（退避 300/900/2000ms），
+     * 用户看到的是“搜个不存在的词要转三秒”。
+     */
+    suspend fun searchComicEx(q: String, p: Int = 1, s: String = ""): Triple<List<ComicItem>, Int, String> {
+        val r = retryable { api.searchComicEx(q, p, s) } ?: return Triple(emptyList(), 0, "")
+        val list = parseComics(r.list)
+        val total = if (r.total > 0) r.total else list.size
+        return Triple(list, total, r.redirectAid)
+    }
+
     suspend fun getComicDetail(id: String): ComicDetail? {
         val d = retryable { api.getComicDetail(id)?.takeIf { it.isNotEmpty() } } ?: return null
         db.detailDao().insert(CachedDetail(id, gson.toJson(d)))
@@ -267,21 +289,57 @@ class DataRepository(ctx: Context) {
         return true
     }
 
+    /**
+     * 收藏 / 取消收藏。
+     *
+     * v1.1.1 起同时维护两张新表（详情页的 FavoriteFolderDialog 不改，统一在这里挂钩）：
+     *  - favorite_items：这个本子落在哪个文件夹、同层第几位；
+     *  - comic_tags：把详情页带来的 tags 镜像成 source="jm" 的标签行，
+     *    收藏完立刻能在「我的收藏 → 筛选」里按标签过滤，不需要再打开详情页。
+     */
     suspend fun toggleFavorite(comic: ComicItem, folderId: String = "") {
         val e = db.comicDao().getById(comic.id)
-        if (e?.isFavorite == true) db.comicDao().updateFav(comic.id, false)
-        else db.comicDao().insert(CachedComic(id=comic.id,name=comic.name,author=comic.author,tags=comic.tags,cover=comic.cover,isFavorite=true,favoriteFolder=folderId))
+        if (e?.isFavorite == true) {
+            db.comicDao().updateFav(comic.id, false)
+            // 取消收藏：位置行必须删掉，否则树视图会留下“点进去什么都没有”的幽灵条目；
+            // 标签也一并清掉 —— 标签统计只算收藏中的本子，留着会污染筛选面板。
+            db.favoriteItemDao().delete(comic.id)
+            db.comicTagDao().deleteByComic(comic.id)
+        } else {
+            db.comicDao().insert(CachedComic(id=comic.id,name=comic.name,author=comic.author,tags=comic.tags,cover=comic.cover,isFavorite=true,favoriteFolder=folderId))
+            val now = System.currentTimeMillis()
+            // 新收藏排在本层最前（当前最小值 - 1），与老 UI「最新收藏在前」观感一致，且不必全层重排
+            val min = db.favoriteItemDao().minSort(folderId) ?: 0
+            db.favoriteItemDao().upsert(FavoriteItemEntity(comic.id, folderId, min - 1, now))
+            val tagRows = comic.tags.split(',', '，', ';', '；').asSequence()
+                .map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                .map { ComicTagEntity(comic.id, it, "jm", now) }.toList()
+            if (tagRows.isNotEmpty()) db.comicTagDao().upsertAll(tagRows)
+        }
     }
-    suspend fun toggleFavorite(c: CachedComic) { db.comicDao().updateFav(c.id, !c.isFavorite) }
+    suspend fun toggleFavorite(c: CachedComic) {
+        db.comicDao().updateFav(c.id, !c.isFavorite)
+        if (c.isFavorite) {
+            // 取消收藏时同样要清位置行与标签，见上面 toggleFavorite(ComicItem) 的说明
+            db.favoriteItemDao().delete(c.id)
+            db.comicTagDao().deleteByComic(c.id)
+        }
+    }
     suspend fun pinComic(id: String) { val e = db.comicDao().getById(id)?:return; db.comicDao().updatePin(id, !e.isPinned, if (e.isPinned) 0 else System.currentTimeMillis().toInt() and Int.MAX_VALUE) }
     suspend fun moveToFront(id: String) { db.comicDao().updateAddTime(id, System.currentTimeMillis()) }
     suspend fun deleteFavorites(ids: List<String>) { db.comicDao().deleteFavs(ids) }
     suspend fun getLocalFavorites(desc: Boolean = true) = if (desc) db.comicDao().getFavorites() else db.comicDao().getFavoritesAsc()
     suspend fun getLocalFavoritesByFolder(fid: String, desc: Boolean = true) = if (desc) db.comicDao().getFavoritesByFolder(fid) else db.comicDao().getFavoritesByFolderAsc(fid)
     suspend fun searchLocalFavorites(q: String) = db.comicDao().searchFavorites(q)
-    suspend fun createFolder(name: String): String { val id=System.currentTimeMillis().toString(); db.folderDao().insert(FavoriteFolderEntity(id,name,(db.folderDao().getAll().size))); return id }
+    /** 新建文件夹；parentId 非空即建子文件夹（v5 文件树） */
+    suspend fun createFolder(name: String, parentId: String = ""): String {
+        val id = "f" + System.currentTimeMillis() + (System.nanoTime() % 1000).toString().padStart(3, '0')
+        db.folderDao().insert(FavoriteFolderEntity(id = id, name = name, sortOrder = db.folderDao().getByParent(parentId).size, parentId = parentId))
+        return id
+    }
     suspend fun getFolders() = db.folderDao().getAll()
-    suspend fun deleteFolder(id: String) = db.folderDao().delete(id)
+    /** 删除文件夹本身：子文件夹上移到根层，本子留在原位（不动收藏内容） */
+    suspend fun deleteFolder(id: String) { db.folderDao().reparentChildren(id, ""); db.folderDao().delete(id) }
     suspend fun renameFolder(id: String, n: String) = db.folderDao().rename(id,n)
     suspend fun addTagFavorite(name: String, fv: String) { db.tagDao().insert(FavoriteTagEntity(fv,name)) }
     suspend fun removeTags(fvs: List<String>) { db.tagDao().delete(fvs) }
@@ -308,6 +366,11 @@ class DataRepository(ctx: Context) {
             db.trashDao().insert(TrashItem(id=c.id,name=c.name,author=c.author,tags=c.tags,cover=c.cover,favoriteFolder=c.favoriteFolder,folderName=folderNames[c.favoriteFolder]?:"",addTime=c.addTime))
         }
         db.comicDao().deleteFavs(ids)
+        // v5：位置行与标签跟着走（回收站恢复时能回到原文件夹，见 restoreFromTrash）
+        if (ids.isNotEmpty()) {
+            db.favoriteItemDao().deleteByIds(ids)
+            db.comicTagDao().deleteByComics(ids)
+        }
     }
     suspend fun getTrash() = db.trashDao().getAll()
     suspend fun restoreFromTrash(ids: List<String>) {
@@ -322,16 +385,27 @@ class DataRepository(ctx: Context) {
                 existingFolders.add(t.favoriteFolder)
             }
             db.comicDao().insert(CachedComic(id=t.id,name=t.name,author=t.author,tags=t.tags,cover=t.cover,isFavorite=true,favoriteFolder=t.favoriteFolder,addTime=t.addTime))
+            // v5：恢复位置行（不回到原文件夹就会在所有文件夹里都看不到这本）与标签镜像
+            val now = System.currentTimeMillis()
+            val min = db.favoriteItemDao().minSort(t.favoriteFolder) ?: 0
+            db.favoriteItemDao().upsert(FavoriteItemEntity(t.id, t.favoriteFolder, min - 1, now))
+            val tagRows = t.tags.split(',', '，', ';', '；').asSequence()
+                .map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                .map { ComicTagEntity(t.id, it, "jm", now) }.toList()
+            if (tagRows.isNotEmpty()) db.comicTagDao().upsertAll(tagRows)
         }
         db.trashDao().deleteByIds(ids)
     }
     suspend fun deleteTrashPermanently(ids: List<String>) = db.trashDao().deleteByIds(ids)
     suspend fun emptyTrash() = db.trashDao().clear()
 
-    /** 删除文件夹：其中的漫画移入回收站（可恢复），再删除文件夹本身 */
+    /** 删除文件夹：其中的漫画移入回收站（可恢复），再删除文件夹本身；子文件夹上移到根层 */
     suspend fun deleteFolderToTrash(id: String) {
+        db.folderDao().reparentChildren(id, "")
         val comics = db.comicDao().getFavoritesByFolder(id)
         if (comics.isNotEmpty()) moveFavoritesToTrash(comics.map { it.id })
+        // 位置表兜底：历史上可能有没有对应 cached_comics 行的残留 item
+        db.favoriteItemDao().byFolder(id).forEach { db.favoriteItemDao().delete(it.comicId) }
         db.folderDao().delete(id)
     }
 

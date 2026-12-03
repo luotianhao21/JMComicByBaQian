@@ -30,7 +30,7 @@ data class CloudSyncMeta(val size: Long, val updatedAt: String)
  */
 object CloudSyncManager {
     /** 后台地址（nginx 80 端口按 IP 精确匹配反代到 gunicorn） */
-    const val BASE_URL = "http://42.194.194.77"
+    const val BASE_URL = com.baqian.jmcomic.api.LOGIN_SERVER_BASE
 
     private val JSON = "application/json; charset=utf-8".toMediaType()
     private val gson = Gson()

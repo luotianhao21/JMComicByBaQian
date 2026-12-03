@@ -50,6 +50,14 @@ class PreferenceManager(private val ctx: Context) {
         // 是否已完成过一次线路配置。不能用“地址是否为空”代替：getServerUrl() 恒返回默认地址，
         // 首装用户永远被当成“配过但连不上”，既慢又会先报红（见 AUDIT-UI P1-3）
         val KEY_SETUP_DONE = booleanPreferencesKey("setup_done")
+        // ── 本地 CDN（v1.1.1）：局域网大硬盘缓存服务，不可达时自动回落公开 CDN ──
+        const val DEFAULT_LOCAL_CDN_URL = "http://192.168.3.2:8091"
+        val KEY_LOCAL_CDN_URL = stringPreferencesKey("local_cdn_url")
+        val KEY_LOCAL_CDN_ENABLED = booleanPreferencesKey("local_cdn_enabled")
+        // ── 云端更新（v1.1.1 起）：登录服下发版本信息 ──
+        val KEY_UPDATE_CHANNEL = stringPreferencesKey("update_channel")
+        val KEY_SKIP_VERSION = intPreferencesKey("skip_version_code")
+        val KEY_LAST_UPDATE_CHECK = longPreferencesKey("last_update_check")
         const val DEFAULT_CACHE_MAX = 4L * 1024 * 1024 * 1024  // 4GB，0 表示无限
     }
     val theme: Flow<String> = ctx.dataStore.data.map { it[KEY_THEME]?: "dark" }
@@ -86,6 +94,11 @@ class PreferenceManager(private val ctx: Context) {
     val serverUrl: Flow<String> = ctx.dataStore.data.map { it[KEY_SERVER_URL] ?: DEFAULT_SERVER_URL }
     /** 是否允许使用服务端（关闭 = 强制直连 JM） */
     val serverEnabled: Flow<Boolean> = ctx.dataStore.data.map { it[KEY_SERVER_ENABLED] ?: true }
+    val localCdnUrl: Flow<String> = ctx.dataStore.data.map { it[KEY_LOCAL_CDN_URL] ?: DEFAULT_LOCAL_CDN_URL }
+    val localCdnEnabled: Flow<Boolean> = ctx.dataStore.data.map { it[KEY_LOCAL_CDN_ENABLED] ?: true }
+    val updateChannel: Flow<String> = ctx.dataStore.data.map { it[KEY_UPDATE_CHANNEL] ?: "stable" }
+    val skipVersion: Flow<Int> = ctx.dataStore.data.map { it[KEY_SKIP_VERSION] ?: 0 }
+    val lastUpdateCheck: Flow<Long> = ctx.dataStore.data.map { it[KEY_LAST_UPDATE_CHECK] ?: 0L }
     /** 用户是否完成过一次线路配置；首装为 false，Splash 据此直接进欢迎态（不发探活、不报红） */
     val setupDone: Flow<Boolean> = ctx.dataStore.data.map { it[KEY_SETUP_DONE] ?: false }
 
@@ -113,6 +126,13 @@ class PreferenceManager(private val ctx: Context) {
     // ── 自建服务端读写 ──
     suspend fun setServerUrl(u: String) { ctx.dataStore.edit { it[KEY_SERVER_URL] = u.trim() } }
     suspend fun setServerEnabled(e: Boolean) { ctx.dataStore.edit { it[KEY_SERVER_ENABLED] = e } }
+    suspend fun setLocalCdnUrl(u: String) { ctx.dataStore.edit { it[KEY_LOCAL_CDN_URL] = u } }
+    suspend fun setLocalCdnEnabled(e: Boolean) { ctx.dataStore.edit { it[KEY_LOCAL_CDN_ENABLED] = e } }
+    suspend fun getLocalCdnUrl(): String = ctx.dataStore.data.first()[KEY_LOCAL_CDN_URL] ?: DEFAULT_LOCAL_CDN_URL
+    suspend fun getLocalCdnEnabled(): Boolean = ctx.dataStore.data.first()[KEY_LOCAL_CDN_ENABLED] ?: true
+    suspend fun setUpdateChannel(c: String) { ctx.dataStore.edit { it[KEY_UPDATE_CHANNEL] = c } }
+    suspend fun setSkipVersion(v: Int) { ctx.dataStore.edit { it[KEY_SKIP_VERSION] = v } }
+    suspend fun setLastUpdateCheck(t: Long) { ctx.dataStore.edit { it[KEY_LAST_UPDATE_CHECK] = t } }
     /** 一次性读取当前服务端地址（启动探测用，不走 Flow 收集） */
     suspend fun getServerUrl(): String = ctx.dataStore.data.first()[KEY_SERVER_URL] ?: DEFAULT_SERVER_URL
     /** 一次性读取服务端开关 */

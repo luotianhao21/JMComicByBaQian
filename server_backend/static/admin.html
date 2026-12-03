@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>JMComicByBaQian2 · 管理后台</title>
+<style>
+  :root{
+    --bg:#0f1220; --panel:#181c2e; --panel2:#1f2438; --line:#2a3050;
+    --txt:#e7eaf6; --sub:#9aa3c7; --accent:#6fa8ff; --accent2:#8b6fff;
+    --ok:#4ade80; --warn:#fbbf24; --danger:#f87171;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:"Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+       background:radial-gradient(1200px 600px at 80% -10%,#232a4d 0%,var(--bg) 55%);color:var(--txt);min-height:100vh}
+  .wrap{max-width:1080px;margin:0 auto;padding:28px 20px 60px}
+  h1{font-size:22px;margin:0 0 4px}
+  .sub{color:var(--sub);font-size:13px;margin-bottom:22px}
+  .card{background:linear-gradient(180deg,var(--panel),var(--panel2));border:1px solid var(--line);
+        border-radius:16px;padding:20px;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+  .row{display:flex;gap:14px;flex-wrap:wrap}
+  .stat{flex:1 1 150px;background:var(--panel2);border:1px solid var(--line);border-radius:14px;padding:16px 18px}
+  .stat .n{font-size:28px;font-weight:700;background:linear-gradient(90deg,var(--accent),var(--accent2));
+           -webkit-background-clip:text;background-clip:text;color:transparent}
+  .stat .l{color:var(--sub);font-size:12px;margin-top:6px}
+  input,select,textarea{width:100%;padding:11px 13px;border-radius:10px;border:1px solid var(--line);
+        background:#12162a;color:var(--txt);font-size:14px;outline:none;font-family:inherit}
+  input:focus,select:focus,textarea:focus{border-color:var(--accent)}
+  textarea{resize:vertical;min-height:78px}
+  label.fld{display:block;font-size:12px;color:var(--sub);margin:0 0 6px}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  .grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:14px}
+  button{cursor:pointer;border:none;border-radius:10px;padding:11px 18px;font-size:14px;font-weight:600;
+         background:linear-gradient(90deg,var(--accent),var(--accent2));color:#0b0e1c;transition:.15s}
+  button:hover{filter:brightness(1.08)}
+  button:disabled{opacity:.55;cursor:not-allowed}
+  button.ghost{background:transparent;border:1px solid var(--line);color:var(--sub)}
+  button.mini{padding:6px 12px;font-size:12px;border-radius:8px}
+  button.danger{background:linear-gradient(90deg,#f87171,#ef4444);color:#1a0b0b}
+  .login{max-width:360px;margin:80px auto}
+  .login h1{text-align:center}
+  .err{color:var(--danger);font-size:13px;margin-top:10px;min-height:18px}
+  .bar{display:flex;justify-content:space-between;align-items:center;margin:26px 0 14px}
+  .bar h2{font-size:16px;margin:0}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);white-space:nowrap}
+  th{color:var(--sub);font-weight:600;position:sticky;top:0;background:var(--panel)}
+  tr:hover td{background:rgba(111,168,255,.06)}
+  .tblwrap{max-height:420px;overflow:auto;border:1px solid var(--line);border-radius:12px}
+  .tag{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;background:#2a3050;color:var(--sub)}
+  .tag.ok{background:rgba(74,222,128,.15);color:var(--ok)}
+  .tag.warn{background:rgba(251,191,36,.15);color:var(--warn)}
+  .hide{display:none}
+  .muted{color:var(--sub)}
+  code{background:#12162a;padding:2px 6px;border-radius:6px;font-size:12px}
+  /* 顶部标签页 */
+  .tabs{display:flex;gap:8px;margin:0 0 18px}
+  .tabs a{padding:9px 16px;border-radius:10px 10px 0 0;font-size:13px;color:var(--sub);
+          text-decoration:none;border:1px solid var(--line);border-bottom:none;background:#151a2c}
+  .tabs a.on{color:var(--txt);background:linear-gradient(180deg,var(--panel),var(--panel2));
+             box-shadow:inset 0 2px 0 var(--accent)}
+  .checkline{display:flex;align-items:center;gap:8px;margin-top:22px;font-size:13px;color:var(--sub)}
+  .checkline input{width:16px;height:16px;accent-color:var(--accent)}
+  .progress{height:6px;border-radius:999px;background:#12162a;overflow:hidden;margin-top:12px}
+  .progress i{display:block;height:100%;width:0%;background:linear-gradient(90deg,var(--accent),var(--accent2));
+              transition:width .2s}
+  .hint{font-size:12px;color:var(--sub);margin-top:8px;line-height:1.7}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <!-- 登录 -->
+  <div id="login" class="card login">
+    <h1>管理后台</h1>
+    <p class="sub" style="text-align:center">JMComicByBaQian2 云端同步 · 登录服</p>
+    <input id="pwd" type="password" placeholder="管理密码" autocomplete="current-password">
+    <div style="margin-top:14px"><button style="width:100%" onclick="doLogin()">登 录</button></div>
+    <div id="loginErr" class="err"></div>
+  </div>
+
+  <!-- 面板 -->
+  <div id="dash" class="hide">
+    <h1>管理后台</h1>
+    <div class="sub">JMComicByBaQian2 云端同步 · 登录服（标签 / 云端更新）</div>
+
+    <div class="tabs">
+      <a href="#" data-tab="overview" class="on" onclick="switchTab('overview');return false">数据概览</a>
+      <a href="#" data-tab="releases" onclick="switchTab('releases');return false">版本发布</a>
+    </div>
+
+    <!-- ===================== 概览 ===================== -->
+    <div id="tab-overview">
+      <div class="row" id="stats"></div>
+
+      <div class="bar">
+        <h2>注册用户</h2>
+        <div class="row" style="gap:10px">
+          <button class="ghost" onclick="load()">刷新</button>
+          <button class="ghost" onclick="logout()">退出</button>
+        </div>
+      </div>
+      <div class="tblwrap"><table id="usersTbl"><thead><tr>
+        <th>ID</th><th>用户名</th><th>邮箱</th><th>注册时间</th><th>备份大小</th><th>备份时间</th>
+      </tr></thead><tbody></tbody></table></div>
+
+      <div class="bar"><h2>设备 / 机器码</h2><span class="muted" id="devNote"></span></div>
+      <div class="tblwrap"><table id="devTbl"><thead><tr>
+        <th>机器码</th><th>绑定用户</th><th>版本</th><th>平台</th><th>最后活跃</th>
+      </tr></thead><tbody></tbody></table></div>
+    </div>
+
+    <!-- ===================== 版本发布 ===================== -->
+    <div id="tab-releases" class="hide">
+      <div class="card">
+        <h2 style="font-size:16px;margin:0 0 14px">发布新版本</h2>
+        <form id="upForm" onsubmit="uploadApk(event)">
+          <label class="fld">APK 文件（自动计算 sha256 与大小）</label>
+          <input id="apkFile" type="file" accept=".apk,application/vnd.android.package-archive" required>
+
+          <div class="grid3" style="margin-top:14px">
+            <div>
+              <label class="fld">渠道 channel</label>
+              <select id="channel">
+                <option value="stable">stable（正式）</option>
+                <option value="beta">beta（测试）</option>
+              </select>
+            </div>
+            <div>
+              <label class="fld">version_code（整数，递增）</label>
+              <input id="versionCode" type="number" min="1" placeholder="12" required>
+            </div>
+            <div>
+              <label class="fld">version_name</label>
+              <input id="versionName" type="text" placeholder="1.1.1" required>
+            </div>
+          </div>
+
+          <div style="margin-top:14px">
+            <label class="fld">更新说明 changelog</label>
+            <textarea id="changelog" placeholder="1. 新增标签体系&#10;2. 收藏支持文件夹树"></textarea>
+          </div>
+
+          <div class="grid2" style="margin-top:14px">
+            <div>
+              <label class="fld">最低支持版本 min_version_code（低于它会强制更新，0=不强制）</label>
+              <input id="minVersionCode" type="number" min="0" value="0">
+            </div>
+            <div class="checkline">
+              <input id="force" type="checkbox">
+              <span>强制更新（客户端不可跳过）</span>
+            </div>
+          </div>
+
+          <div style="margin-top:18px;display:flex;gap:12px;align-items:center">
+            <button id="upBtn" type="submit">上传并发布</button>
+            <span class="muted" id="upMsg"></span>
+          </div>
+          <div class="progress hide" id="upBar"><i id="upBarIn"></i></div>
+          <div class="hint">
+            文件名自动生成为 <code>JMComicByBaQian-&lt;version_name&gt;.apk</code>，
+            存放在服务端 <code>data/releases/</code>；同一 channel + version_code 不允许重复发布。<br>
+            下载地址：<code id="dlBase">/api/update/download/&lt;filename&gt;</code>（支持 Range 断点续传）
+          </div>
+        </form>
+      </div>
+
+      <div class="bar"><h2>已发布版本</h2>
+        <button class="ghost" onclick="loadReleases()">刷新</button></div>
+      <div class="tblwrap"><table id="relTbl"><thead><tr>
+        <th>渠道</th><th>版本</th><th>版本号</th><th>大小</th><th>sha256</th>
+        <th>强制</th><th>最低版本</th><th>发布时间</th><th>操作</th>
+      </tr></thead><tbody></tbody></table></div>
+      <div class="err" id="relErr"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const API = "";
+let token = localStorage.getItem("admin_token") || "";
+
+function fmtBytes(b){ if(!b) return "—"; const u=["B","KB","MB","GB"]; let i=0;
+  while(b>=1024 && i<u.length-1){b/=1024;i++;} return b.toFixed(i?1:0)+u[i]; }
+function fmtTime(t){ if(!t) return "—"; return t.replace("T"," ").slice(0,19); }
+function short(mc){ return mc.length>18 ? mc.slice(0,8)+"…"+mc.slice(-6) : mc; }
+function esc(s){ return String(s==null?"":s).replace(/[&<>"']/g, c=>
+  ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+
+async function api(path, opt={}){
+  opt.headers = Object.assign({"Content-Type":"application/json"}, opt.headers||{});
+  if(token) opt.headers["Authorization"] = "Bearer "+token;
+  const r = await fetch(API+path, opt);
+  let j; try{ j = await r.json(); }catch(e){ j = {ok:false,error:"响应解析失败"}; }
+  if(!r.ok || j.ok === false) throw new Error(j.error || ("HTTP "+r.status));
+  return j;
+}
+
+/* 上传要发 multipart，不能带 Content-Type，单独走一个封装 */
+function apiUpload(path, formData, onProgress){
+  return new Promise((resolve, reject)=>{
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", API+path);
+    if(token) xhr.setRequestHeader("Authorization", "Bearer "+token);
+    if(onProgress) xhr.upload.onprogress = e=>{ if(e.lengthComputable) onProgress(e.loaded/e.total); };
+    xhr.onload = ()=>{
+      let j={}; try{ j = JSON.parse(xhr.responseText); }catch(e){}
+      if(xhr.status>=200 && xhr.status<300 && j.ok !== false) resolve(j);
+      else reject(new Error(j.error || ("HTTP "+xhr.status)));
+    };
+    xhr.onerror = ()=> reject(new Error("网络错误"));
+    xhr.send(formData);
+  });
+}
+
+async function doLogin(){
+  const pwd = document.getElementById("pwd").value;
+  const err = document.getElementById("loginErr");
+  err.textContent = "";
+  try{
+    const j = await api("/api/admin/login", {method:"POST", body:JSON.stringify({password:pwd})});
+    token = j.token; localStorage.setItem("admin_token", token);
+    showDash(); load(); loadReleases();
+  }catch(e){ err.textContent = e.message; }
+}
+
+function logout(){ token=""; localStorage.removeItem("admin_token"); location.reload(); }
+
+function showDash(){ document.getElementById("login").classList.add("hide");
+  document.getElementById("dash").classList.remove("hide"); }
+
+function switchTab(name){
+  document.querySelectorAll(".tabs a").forEach(a=>
+    a.classList.toggle("on", a.dataset.tab===name));
+  document.getElementById("tab-overview").classList.toggle("hide", name!=="overview");
+  document.getElementById("tab-releases").classList.toggle("hide", name!=="releases");
+  if(name==="releases") loadReleases();
+}
+
+function renderStats(s){
+  const items = [
+    ["注册用户", s.user_count],
+    ["设备 / 机器码", s.device_count],
+    ["已绑定设备", s.linked_device_count],
+    ["云备份数", s.sync_count],
+    ["总存储", fmtBytes(s.total_sync_bytes)],
+    ["标签条目", s.tag_row_count != null ? s.tag_row_count : "—"],
+    ["已发布版本", s.release_count != null ? s.release_count : "—"],
+  ];
+  document.getElementById("stats").innerHTML = items.map(([l,n])=>
+    `<div class="stat"><div class="n">${n}</div><div class="l">${l}</div></div>`).join("");
+}
+
+async function load(){
+  try{
+    const j = await api("/api/admin/stats");
+    renderStats(j.stats);
+    document.getElementById("devNote").textContent =
+      `共 ${j.stats.device_count} 台设备（按机器码去重）`;
+    const ub = document.querySelector("#usersTbl tbody");
+    ub.innerHTML = j.users.map(u=>`<tr>
+      <td>${u.id}</td><td>${esc(u.username)}</td><td class="muted">${esc(u.email)}</td>
+      <td class="muted">${fmtTime(u.created_at)}</td>
+      <td>${u.sync_size?fmtBytes(u.sync_size):'<span class="tag">无</span>'}</td>
+      <td class="muted">${fmtTime(u.sync_at)}</td></tr>`).join("") ||
+      `<tr><td colspan="6" class="muted">暂无用户</td></tr>`;
+    const db = document.querySelector("#devTbl tbody");
+    db.innerHTML = j.devices.map(d=>`<tr>
+      <td><code title="${esc(d.machine_code)}">${esc(short(d.machine_code))}</code></td>
+      <td>${d.username?esc(d.username):'<span class="tag">匿名</span>'}</td>
+      <td class="muted">${esc(d.app_version||"—")}</td>
+      <td class="muted">${esc(d.platform||"—")}</td>
+      <td class="muted">${fmtTime(d.last_seen)}</td></tr>`).join("") ||
+      `<tr><td colspan="5" class="muted">暂无设备</td></tr>`;
+  }catch(e){
+    if(/过期|管理员|凭证/.test(e.message)){ logout(); }
+    else alert(e.message);
+  }
+}
+
+/* ------------------------------- 版本发布 ------------------------------- */
+async function loadReleases(){
+  const err = document.getElementById("relErr"); err.textContent = "";
+  try{
+    const j = await api("/api/admin/releases");
+    const list = j.releases || j.data || [];
+    document.getElementById("relTbl").querySelector("tbody").innerHTML =
+      list.map(r=>`<tr>
+        <td><span class="tag">${esc(r.channel)}</span></td>
+        <td>${esc(r.version_name)}</td>
+        <td>${r.version_code}</td>
+        <td>${fmtBytes(r.size)}</td>
+        <td class="muted" title="${esc(r.sha256)}"><code>${esc((r.sha256||"").slice(0,12))}…</code></td>
+        <td>${r.force?'<span class="tag warn">强制</span>':'<span class="muted">否</span>'}</td>
+        <td class="muted">${r.min_version_code||0}</td>
+        <td class="muted">${fmtTime(r.created_at)}</td>
+        <td><button class="mini ghost" onclick="window.open('${esc(r.url||"")}','_blank')">下载</button>
+            <button class="mini danger" onclick="delRelease(${r.id},'${esc(r.version_name)}')">删除</button></td>
+      </tr>`).join("") || `<tr><td colspan="9" class="muted">还没有发布过版本</td></tr>`;
+  }catch(e){
+    if(/过期|管理员|凭证/.test(e.message)){ logout(); }
+    else document.getElementById("relErr").textContent = e.message;
+  }
+}
+
+async function uploadApk(ev){
+  ev.preventDefault();
+  const btn = document.getElementById("upBtn");
+  const msg = document.getElementById("upMsg");
+  const bar = document.getElementById("upBar");
+  const barIn = document.getElementById("upBarIn");
+  const file = document.getElementById("apkFile").files[0];
+  if(!file){ msg.textContent = "请选择 APK 文件"; return; }
+
+  const fd = new FormData();
+  fd.append("file", file, file.name);
+  fd.append("channel", document.getElementById("channel").value);
+  fd.append("version_code", document.getElementById("versionCode").value);
+  fd.append("version_name", document.getElementById("versionName").value);
+  fd.append("changelog", document.getElementById("changelog").value);
+  fd.append("min_version_code", document.getElementById("minVersionCode").value || "0");
+  fd.append("force", document.getElementById("force").checked ? "1" : "0");
+
+  btn.disabled = true; msg.textContent = "上传中…"; bar.classList.remove("hide");
+  barIn.style.width = "0%";
+  try{
+    const j = await apiUpload("/api/admin/releases", fd, p=>{ barIn.style.width = (p*100).toFixed(0)+"%"; });
+    const r = j.release || j.data;
+    msg.textContent = `发布成功：${r.version_name} (${r.version_code}) · ${fmtBytes(r.size)}`;
+    document.getElementById("upForm").reset();
+    document.getElementById("minVersionCode").value = "0";
+    loadReleases(); load();
+  }catch(e){
+    msg.textContent = "发布失败：" + e.message;
+  }finally{
+    btn.disabled = false;
+    setTimeout(()=>bar.classList.add("hide"), 800);
+  }
+}
+
+async function delRelease(id, name){
+  if(!confirm(`确定删除版本 ${name}？安装包文件也会一并删除。`)) return;
+  try{
+    await api("/api/admin/releases/"+id, {method:"DELETE"});
+    loadReleases(); load();
+  }catch(e){ alert("删除失败：" + e.message); }
+}
+
+document.getElementById("pwd").addEventListener("keydown", e=>{ if(e.key==="Enter") doLogin(); });
+if(token){ showDash(); load(); loadReleases(); }
+</script>
+</body>
+</html>

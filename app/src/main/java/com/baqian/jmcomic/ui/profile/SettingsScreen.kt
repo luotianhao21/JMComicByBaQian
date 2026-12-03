@@ -30,10 +30,14 @@ fun SettingsScreen(
     onCacheClick: () -> Unit,
     onThemeClick: () -> Unit,
     onServerClick: () -> Unit = {},
+    onLocalCdnClick: () -> Unit = {},
+    onUpdateClick: () -> Unit = {},
     serverEpoch: Int = 0,
 ) {
     val api = JMComicApp.instance.api
     val serverUrl by prefs.serverUrl.collectAsState(initial = PreferenceManager.DEFAULT_SERVER_URL)
+    val localCdnUrl by prefs.localCdnUrl.collectAsState(initial = PreferenceManager.DEFAULT_LOCAL_CDN_URL)
+    val localCdnEnabled by prefs.localCdnEnabled.collectAsState(initial = true)
     val serverEnabled by prefs.serverEnabled.collectAsState(initial = true)
     // 真正生效的线路在 api.mode（运行态），偏好里的 address/enabled 只是配置。
     // 旧实现读偏好，于是“改了地址”或“已自动降级直连”时 UI 说谎（P0-2）
@@ -242,6 +246,59 @@ fun SettingsScreen(
                             else -> Text(PreferenceManager.DEFAULT_SERVER_URL, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
+                }
+            }
+
+            HorizontalDivider()
+
+            // ── 本地 CDN（局域网大硬盘缓存，v1.1.1）──
+            SectionTitle("本地 CDN")
+            Card(
+                modifier = Modifier.fillMaxWidth().clickable { onLocalCdnClick() },
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+            ) {
+                Column {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("资源缓存服务器", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                            Text(
+                                if (localCdnEnabled) localCdnUrl else "已关闭（图片走公开 CDN / JM 直连）",
+                                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(if (localCdnEnabled) "开启" else "关闭", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(6.dp))
+                        Icon(Icons.Filled.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+
+            HorizontalDivider()
+
+            // ── 关于 / 更新 ──
+            SectionTitle("关于")
+            Card(
+                modifier = Modifier.fillMaxWidth().clickable { onUpdateClick() },
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("检查更新", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            "当前版本 " + com.baqian.jmcomic.api.UpdateChecker.currentVersionName(
+                                androidx.compose.ui.platform.LocalContext.current
+                            ),
+                            fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Icon(Icons.Filled.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
 

@@ -1,6 +1,13 @@
 package com.baqian.jmcomic.ui.profile
 
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -36,6 +43,15 @@ import java.util.UUID
 import com.baqian.jmcomic.data.BackupManager
 import com.baqian.jmcomic.data.local.CachedComic
 import com.baqian.jmcomic.data.local.FavoriteFolderEntity
+import com.baqian.jmcomic.data.local.FavoriteItemEntity
+import com.baqian.jmcomic.data.repository.FavoritesRepository
+import com.baqian.jmcomic.data.repository.TagCount
+import com.baqian.jmcomic.ui.favorites.FavCell
+import com.baqian.jmcomic.ui.favorites.FavManageMenu
+import com.baqian.jmcomic.ui.favorites.FavMenuAction
+import com.baqian.jmcomic.ui.favorites.FavoritesGrid
+import com.baqian.jmcomic.ui.favorites.TagEditDialog
+import com.baqian.jmcomic.ui.favorites.TagFilterSheet
 import com.baqian.jmcomic.data.local.FavoriteTagEntity
 import com.baqian.jmcomic.data.local.PreferenceManager
 import com.baqian.jmcomic.data.local.TrashItem
@@ -70,45 +86,95 @@ private fun FolderChip(name: String, selected: Boolean, onClick: () -> Unit, onL
     }
 }
 
-// ===== FavoritesScreen =====
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+// ===== FavoritesScreen（v1.1.1：文件树 + 标签 + 拖拽 + 管理菜单 + 筛选面板）=====
+
+/** 长按菜单的锚点：哪一格 + 它在根坐标里的矩形 */
+private data class FavMenuTarget(val cell: FavCell, val rect: Rect)
+
+/**
+ * 我的收藏。
+ *
+ * v1.1.1 的结构：
+ *   顶栏  : 返回 / 标题（共 N 本）/ 模式切换（文件树 ⇄ 全部本子）/ 更多
+ *   搜索栏: 本子号(纯数字或 jm 前缀) / 名称 / 作者 / 标签 + 筛选按钮
+ *   路径行: 树模式且不在根时显示 🏠 我的收藏 › A › B，点任一级回该层
+ *   网格  : 文件夹卡片（与 ComicCard 同尺寸）+ 本子卡片混排，长按可拖 / 原地长按弹菜单
+ *
+ * 统计口径：**文件夹不计入收藏数**。「共 N 本」永远只数 isFavorite 的本子（favs.size），
+ * 文件夹卡片上的「N 本」是它自己直接包含的本子数（不含子文件夹），两者互不叠加 ——
+ * 否则用户会觉得“数量对不上”（同一本既算进文件夹又算进总数）。
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun FavoritesScreen(
     repo: DataRepository,
     onComicClick: (String) -> Unit,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val gridState = rememberLazyGridState()
+    val favRepo = remember(repo) { FavoritesRepository(repo, context) }
     val coverReloadSignal = remember { mutableIntStateOf(0) }
-    var favorites by remember { mutableStateOf<List<CachedComic>>(emptyList()) }
-    var folders by remember { mutableStateOf<List<FavoriteFolderEntity>>(emptyList()) }
-    var selectedFolder by rememberSaveable { mutableStateOf<String?>(null) }
-    var searchQuery by rememberSaveable { mutableStateOf("") }
+    val pathScroll = rememberScrollState()
+
+    var treeMode by rememberSaveable { mutableStateOf(true) }
+    var currentFolder by rememberSaveable { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
     var loading by remember { mutableStateOf(true) }
+    var seeded by remember { mutableStateOf(false) }
+
+    var folders by remember { mutableStateOf<List<FavoriteFolderEntity>>(emptyList()) }
+    var favs by remember { mutableStateOf<List<CachedComic>>(emptyList()) }
+    var items by remember { mutableStateOf<Map<String, FavoriteItemEntity>>(emptyMap()) }
+    var counts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var tagMap by remember { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
+    var tagStats by remember { mutableStateOf<List<TagCount>>(emptyList()) }
+    var selectedTags by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    var showFilter by remember { mutableStateOf(false) }
+    var menuTarget by remember { mutableStateOf<FavMenuTarget?>(null) }
+    var containerOrigin by remember { mutableStateOf(Offset.Zero) }
+    var containerSize by remember { mutableStateOf(Size.Zero) }
+
+    var newFolderParent by remember { mutableStateOf<String?>(null) }
+    var renameTarget by remember { mutableStateOf<FavoriteFolderEntity?>(null) }
+    var deleteTarget by remember { mutableStateOf<FavoriteFolderEntity?>(null) }
+    var tagEditTarget by remember { mutableStateOf<CachedComic?>(null) }
+    var showMore by remember { mutableStateOf(false) }
+
     var batchMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var sortDesc by rememberSaveable { mutableStateOf(true) }  // true=最新在前(DESC), false=最早在前(ASC)
-    var longPressTarget by remember { mutableStateOf<CachedComic?>(null) }
-    var showSyncDialog by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
-    var folderToDelete by remember { mutableStateOf<FavoriteFolderEntity?>(null) }
     var exportComics by remember { mutableStateOf<List<CachedComic>>(emptyList()) }
+    var showSyncDialog by remember { mutableStateOf(false) }
 
-    val context = LocalContext.current
-
-    fun load() {
+    /** showSkeleton=false 用于拖拽/重排/标签这类“数据没大变”的刷新，避免每次落库都闪一遍骨架 */
+    fun load(showSkeleton: Boolean = true) {
         scope.launch {
-            loading = true
+            if (showSkeleton) loading = true
             try {
-                favorites = when {
-                    searchQuery.isNotBlank() -> repo.searchLocalFavorites(searchQuery.trim())
-                    selectedFolder != null -> repo.getLocalFavoritesByFolder(selectedFolder!!, sortDesc)
-                    else -> repo.getLocalFavorites(sortDesc)
+                // 首次进入补齐数据：云同步 / 备份导入 / 老版本只会写 cached_comics，
+                // 没有 favorite_items（位置）与 comic_tags（标签）行，树视图里会直接丢本子
+                if (!seeded) {
+                    favRepo.ensureAllItems()
+                    favRepo.seedTagsFromFavorites()
+                    seeded = true
                 }
-                folders = repo.getFolders()
-            } catch (_: Exception) {}
+                folders = favRepo.allFolders()
+                favs = repo.getLocalFavorites()
+                items = favRepo.allItems().associateBy { it.comicId }
+                counts = favRepo.directCounts()
+                tagMap = favRepo.tagMap()
+            } catch (_: Exception) {
+            }
             loading = false
+            // 当前文件夹被删掉后回根层：否则会停在一个不存在的目录里看着空白页发呆
+            if (currentFolder.isNotEmpty() && folders.none { it.id == currentFolder }) currentFolder = ""
+            // 标签统计：先给本地统计（离线/秒开），再尝试登录服聚合覆盖。
+            // 反过来先等网络的话，无网时要空等 6~8s 才有内容。
+            runCatching { tagStats = favRepo.localStats() }
+            runCatching { tagStats = favRepo.tagStats() }
         }
     }
 
@@ -145,257 +211,523 @@ fun FavoritesScreen(
     }
 
     LaunchedEffect(Unit) { load() }
-    LaunchedEffect(selectedFolder, searchQuery, sortDesc) { load() }
 
-    // 长按操作弹窗
-    if (longPressTarget != null) {
-        AlertDialog(
-            onDismissRequest = { longPressTarget = null },
-            title = { Text(longPressTarget!!.name, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
-            text = {
-                Column {
-                    TextButton(onClick = {
-                        scope.launch { repo.pinComic(longPressTarget!!.id); longPressTarget = null; load() }
-                    }, modifier = Modifier.fillMaxWidth()) {
-                        Icon(Icons.Filled.PushPin, null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(if (longPressTarget!!.isPinned) "取消置顶" else "置顶")
-                    }
-                    TextButton(onClick = {
-                        scope.launch { repo.moveToFront(longPressTarget!!.id); longPressTarget = null; load() }
-                    }, modifier = Modifier.fillMaxWidth()) {
-                        Icon(Icons.Filled.VerticalAlignTop, null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("移到最前")
-                    }
+    // 返回键：在子文件夹里先回上级（顶栏的返回箭头仍然是“退出收藏页”）
+    BackHandler(enabled = treeMode && currentFolder.isNotEmpty()) {
+        currentFolder = folders.firstOrNull { it.id == currentFolder }?.parentId ?: ""
+    }
+
+    /** 面包屑：沿 parentId 往上走到根，最多 64 层防环 */
+    val path: List<FavoriteFolderEntity> = remember(folders, currentFolder) {
+        if (currentFolder.isEmpty()) return@remember emptyList()
+        val byId = folders.associateBy { it.id }
+        val out = ArrayList<FavoriteFolderEntity>()
+        var id = currentFolder
+        var guard = 0
+        while (id.isNotEmpty() && guard++ < 64) {
+            val f = byId[id] ?: break
+            out.add(0, f)
+            id = f.parentId
+        }
+        out
+    }
+
+    /** 某一层里的本子：先按 favorite_items.sortIndex，缺位置行的按收藏时间补在后面 */
+    fun comicsIn(folderId: String, source: List<CachedComic>): List<CachedComic> {
+        val byId = source.associateBy { it.id }
+        val ordered = items.values.filter { it.folderId == folderId }
+            .sortedBy { it.sortIndex }
+            .mapNotNull { byId[it.comicId] }
+        val seen = ordered.map { it.id }.toHashSet()
+        val rest = source.filter {
+            (items[it.id]?.folderId ?: it.favoriteFolder) == folderId && it.id !in seen
+        }.sortedByDescending { it.addTime }
+        return ordered + rest
+    }
+
+    val searching = query.isNotBlank() || selectedTags.isNotEmpty()
+
+    /** 搜索匹配：本子号（纯数字 / jm 前缀）/ 名称 / 作者 / 标签 */
+    fun matches(c: CachedComic): Boolean {
+        val q = query.trim()
+        if (q.isNotEmpty()) {
+            val lower = q.lowercase()
+            val num = lower.removePrefix("jm").trim()
+            val idHit = num.isNotEmpty() && num.all { it.isDigit() } && (c.id == num || c.id.startsWith(num))
+            val tagsOfComic = tagMap[c.id].orEmpty()
+            val tagHit = tagsOfComic.any { it.lowercase().contains(lower) }
+            if (!idHit && !c.name.lowercase().contains(lower) &&
+                !c.author.lowercase().contains(lower) && !tagHit
+            ) return false
+        }
+        // 多选标签用 AND：选「A+B」= 同时带这两个标签，符合“越筛越少”的直觉
+        if (selectedTags.isNotEmpty() && !selectedTags.all { it in tagMap[c.id].orEmpty() }) return false
+        return true
+    }
+
+    val cells: List<FavCell> = remember(treeMode, currentFolder, folders, favs, items, counts, tagMap, query, selectedTags) {
+        if (searching || !treeMode) {
+            // 搜索态 / 全部本子：无视层级，把全部收藏平铺（最新收藏在前）
+            favs.sortedByDescending { it.addTime }
+                .filter { matches(it) }
+                .map { FavCell.Comic(it, tagMap[it.id].orEmpty()) }
+        } else {
+            // 树模式：文件夹永远排在本子前面 —— 这样「拖到第 i 个本子位」的索引
+            // 与 sortIndex 的取值范围一致，落点计算不会因为文件夹插在中间而偏移
+            val folderCells = folders.filter { it.parentId == currentFolder }
+                .sortedBy { it.sortOrder }
+                .map { f ->
+                    FavCell.Folder(
+                        entity = f,
+                        count = counts[f.id] ?: 0,
+                        previews = comicsIn(f.id, favs).take(4).map { it.cover }
+                    )
                 }
+            val comicCells = comicsIn(currentFolder, favs)
+                .filter { matches(it) }
+                .map { FavCell.Comic(it, tagMap[it.id].orEmpty()) }
+            folderCells + comicCells
+        }
+    }
+
+    // ───────────── 管理菜单的内容（原地长按弹出） ─────────────
+
+    fun comicMenuActions(comic: CachedComic): List<FavMenuAction> {
+        val here = items[comic.id]?.folderId ?: comic.favoriteFolder
+        val choices = folders.filter { it.id != here }
+            .sortedBy { it.name }
+            .map { f ->
+                FavMenuAction(f.name.ifBlank { "未命名文件夹" }, Icons.Filled.FolderOpen) {
+                    scope.launch { favRepo.moveComicTo(comic.id, f.id, 0); load(false) }
+                }
+            }
+        return listOf(
+            FavMenuAction("移到最前", Icons.Filled.VerticalAlignTop) {
+                scope.launch { favRepo.moveComicToFront(comic.id); load(false) }
             },
-            confirmButton = { TextButton(onClick = { longPressTarget = null }) { Text("取消") } }
+            FavMenuAction("管理标签", Icons.Filled.Label) { tagEditTarget = comic },
+            FavMenuAction(
+                "移入文件夹",
+                Icons.Filled.FolderOpen,
+                children = choices.ifEmpty {
+                    // 没有可选目标时给一条不可点的提示，避免二级菜单空着弹出来
+                    listOf(FavMenuAction("没有其它文件夹", Icons.Filled.FolderOpen, enabled = false))
+                }
+            ),
+            FavMenuAction("取消收藏", Icons.Filled.Delete, danger = true) {
+                scope.launch {
+                    repo.moveFavoritesToTrash(listOf(comic.id))   // 复用原有回收站逻辑，可恢复
+                    Toast.makeText(context, "已移入回收站", Toast.LENGTH_SHORT).show()
+                    load(false)
+                }
+            }
         )
     }
 
-    CompositionLocalProvider(LocalCoverReloadSignal provides coverReloadSignal) {
-    Box(modifier = Modifier.fillMaxSize()) {
-    val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
+    fun folderMenuActions(f: FavoriteFolderEntity): List<FavMenuAction> = listOf(
+        FavMenuAction("重命名", Icons.Filled.Edit) { renameTarget = f },
+        FavMenuAction("新建子文件夹", Icons.Filled.CreateNewFolder) { newFolderParent = f.id },
+        FavMenuAction("删除文件夹", Icons.Filled.Delete, danger = true) { deleteTarget = f }
+    )
 
-    Scaffold(
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
-        topBar = {
-            TopAppBar(
-                windowInsets = WindowInsets(0, 0, 0, 0),
-                title = { Text("我的收藏") },
-                scrollBehavior = scrollBehavior,
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, "返回") } },
-                actions = {
-                    if (!batchMode) {
-                        // 导入收藏
-                        IconButton(onClick = { importLauncher.launch(arrayOf("application/zip")) }) {
-                            Icon(Icons.Filled.FileOpen, "导入收藏")
-                        }
-                        // 云端同步
-                        IconButton(onClick = {
-                            if (!com.baqian.jmcomic.data.SyncManager.isSyncing) {
-                                com.baqian.jmcomic.data.SyncManager.startSync(repo) { load() }
-                                showSyncDialog = true
-                            } else {
-                                showSyncDialog = true
-                            }
-                        }) {
-                            Icon(Icons.Filled.CloudSync, "同步收藏")
-                        }
-                    }
-                    if (batchMode) {
-                        // 导出选中
-                        TextButton(onClick = {
-                            exportComics = favorites.filter { it.id in selectedIds }
-                            val date = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.getDefault()).format(java.util.Date())
-                            exportLauncher.launch("jmcomic_favorites_$date.zip")
-                        }) { Text("导出") }
-                        // 全选
-                        TextButton(onClick = { selectedIds = favorites.map { it.id }.toSet() }) { Text("全选") }
-                        // 删除选中（移入回收站）
-                        TextButton(onClick = { showDeleteDialog = true }) {
-                            Text("删除 (${selectedIds.size})", color = MaterialTheme.colorScheme.error)
-                        }
-                    }
-                    TextButton(onClick = { if (batchMode) { selectedIds = emptySet() }; batchMode = !batchMode }) {
-                        Text(if (batchMode) "取消" else "批量")
-                    }
-                }
-            )
+    fun startSync() {
+        if (!com.baqian.jmcomic.data.SyncManager.isSyncing) {
+            com.baqian.jmcomic.data.SyncManager.startSync(repo) { load() }
         }
-    ) { padding ->
-        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-            SearchBar(
-                query = searchQuery,
-                onQueryChange = { searchQuery = it },
-                onSearch = {},
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                placeholder = "搜索收藏..."
-            )
+        showSyncDialog = true
+    }
 
-            // 排序选择
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FilterChip(selected = sortDesc, onClick = { sortDesc = true }, label = { Text("最新收藏", fontSize = 12.sp) })
-                FilterChip(selected = !sortDesc, onClick = { sortDesc = false }, label = { Text("最早收藏", fontSize = 12.sp) })
-            }
+    CompositionLocalProvider(LocalCoverReloadSignal provides coverReloadSignal) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .onGloballyPositioned { c ->
+                    // 菜单定位用「容器原点 + 容器尺寸」：卡片矩形是根坐标，减掉原点即容器坐标，
+                    // Popup 的 offset 又是相对父布局的，三者同一坐标系，不会因为状态栏高度差跑偏
+                    containerOrigin = c.boundsInRoot().topLeft
+                    containerSize = Size(c.size.width.toFloat(), c.size.height.toFloat())
+                }
+        ) {
+            val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
 
-            if (folders.isNotEmpty()) {
-                LazyRow(
-                    modifier = Modifier.height(40.dp).padding(bottom = 8.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    item {
-                        FolderChip(name = "全部", selected = selectedFolder == null, onClick = { selectedFolder = null })
+            Scaffold(
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+                topBar = {
+                    TopAppBar(
+                        windowInsets = WindowInsets(0, 0, 0, 0),
+                        title = {
+                            Column {
+                                Text("我的收藏")
+                                // 文件夹不计入收藏数：这里只数 isFavorite 的本子
+                                Text(
+                                    "共 ${favs.size} 本",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        },
+                        scrollBehavior = scrollBehavior,
+                        navigationIcon = {
+                            IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, "返回") }
+                        },
+                        actions = {
+                            if (batchMode) {
+                                TextButton(onClick = {
+                                    exportComics = favs.filter { it.id in selectedIds }
+                                    val date = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.getDefault())
+                                        .format(java.util.Date())
+                                    exportLauncher.launch("jmcomic_favorites_$date.zip")
+                                }) { Text("导出") }
+                                TextButton(onClick = {
+                                    selectedIds = cells.filterIsInstance<FavCell.Comic>().map { it.entity.id }.toSet()
+                                }) { Text("全选") }
+                                TextButton(onClick = { showDeleteDialog = true }) {
+                                    Text("删除 (${selectedIds.size})", color = MaterialTheme.colorScheme.error)
+                                }
+                                TextButton(onClick = { batchMode = false; selectedIds = emptySet() }) { Text("取消") }
+                            } else {
+                                // 模式切换：文件树 ⇄ 全部本子（平铺，不分文件夹）
+                                IconButton(onClick = { treeMode = !treeMode; currentFolder = "" }) {
+                                    Icon(
+                                        if (treeMode) Icons.Filled.GridView else Icons.Filled.AccountTree,
+                                        if (treeMode) "平铺全部本子" else "文件树视图"
+                                    )
+                                }
+                                IconButton(onClick = { showMore = true }) {
+                                    Icon(Icons.Filled.MoreVert, "更多")
+                                }
+                                DropdownMenu(expanded = showMore, onDismissRequest = { showMore = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text("新建文件夹") },
+                                        leadingIcon = { Icon(Icons.Filled.CreateNewFolder, null) },
+                                        onClick = { showMore = false; newFolderParent = currentFolder }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("导入收藏") },
+                                        leadingIcon = { Icon(Icons.Filled.FileOpen, null) },
+                                        onClick = { showMore = false; importLauncher.launch(arrayOf("application/zip")) }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("同步收藏") },
+                                        leadingIcon = { Icon(Icons.Filled.CloudSync, null) },
+                                        onClick = { showMore = false; startSync() }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("批量管理") },
+                                        leadingIcon = { Icon(Icons.Filled.CheckCircle, null) },
+                                        onClick = { showMore = false; batchMode = true }
+                                    )
+                                }
+                            }
+                        }
+                    )
+                }
+            ) { padding ->
+                Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+                    // 搜索栏 + 筛选按钮（v1.1.1 用筛选面板替换了原来那排行筛选标签）
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SearchBar(
+                            query = query,
+                            onQueryChange = { query = it },
+                            onSearch = {},
+                            modifier = Modifier.weight(1f),
+                            placeholder = "本子号 / 名称 / 作者 / 标签"
+                        )
+                        Spacer(Modifier.width(2.dp))
+                        IconButton(onClick = { showFilter = true }) {
+                            BadgedBox(badge = {
+                                if (selectedTags.isNotEmpty()) Badge { Text("${selectedTags.size}") }
+                            }) {
+                                Icon(Icons.Filled.FilterList, "标签筛选")
+                            }
+                        }
                     }
-                    items(folders) { folder ->
-                        // 长按删除文件夹（其中的漫画移入回收站）
-                        FolderChip(
-                            name = folder.name,
-                            selected = selectedFolder == folder.id,
-                            onClick = { selectedFolder = if (selectedFolder == folder.id) null else folder.id },
-                            onLongClick = { folderToDelete = folder }
+
+                    // 路径行：仅树模式且不在根
+                    if (treeMode && path.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(pathScroll)
+                                .padding(horizontal = 12.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "🏠 我的收藏",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.clickable { currentFolder = "" }
+                            )
+                            path.forEach { f ->
+                                Text(
+                                    " › ",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                val last = f.id == currentFolder
+                                Text(
+                                    f.name.ifBlank { "未命名" },
+                                    fontSize = 12.sp,
+                                    color = if (last) MaterialTheme.colorScheme.onSurface
+                                    else MaterialTheme.colorScheme.primary,
+                                    fontWeight = if (last) FontWeight.Medium else FontWeight.Normal,
+                                    modifier = Modifier.clickable { currentFolder = f.id }
+                                )
+                            }
+                        }
+                    }
+
+                    when {
+                        loading -> SkeletonGrid(
+                            count = 9,
+                            columns = 3,
+                            modifier = Modifier.weight(1f).padding(horizontal = 12.dp)
+                        )
+
+                        cells.isEmpty() -> Box(modifier = Modifier.weight(1f)) {
+                            EmptyState(
+                                when {
+                                    searching -> "无匹配结果"
+                                    treeMode && currentFolder.isNotEmpty() -> "这个文件夹还是空的"
+                                    else -> "暂无收藏"
+                                }
+                            )
+                        }
+
+                        else -> FavoritesGrid(
+                            cells = cells,
+                            gridState = gridState,
+                            selectionMode = batchMode,
+                            selectedIds = selectedIds,
+                            imageLoader = com.baqian.jmcomic.JMComicApp.instance.favoriteLoader,
+                            contentPadding = PaddingValues(bottom = 96.dp),
+                            onComicClick = { comic ->
+                                if (batchMode) {
+                                    selectedIds = if (comic.id in selectedIds) selectedIds - comic.id
+                                    else selectedIds + comic.id
+                                } else {
+                                    onComicClick(comic.id)
+                                }
+                            },
+                            onFolderClick = { f -> currentFolder = f.id },
+                            onLongPressMenu = { cell, rect -> menuTarget = FavMenuTarget(cell, rect) },
+                            onMoveIntoFolder = { comicId, folderId ->
+                                scope.launch { favRepo.moveComicTo(comicId, folderId, 0); load(false) }
+                            },
+                            onReorder = { comicId, index ->
+                                // 只有树模式（且不是搜索态）才有意义：那里的顺序就是 sortIndex
+                                if (treeMode && !searching) {
+                                    scope.launch { favRepo.moveComicTo(comicId, currentFolder, index); load(false) }
+                                }
+                            },
+                            dragEnabled = treeMode && !searching,
+                            modifier = Modifier.weight(1f).padding(horizontal = 12.dp)
                         )
                     }
                 }
             }
 
-            if (loading) {
-                // 加载中：卡片骨架（列数与收藏网格一致），不显示空态
-                SkeletonGrid(
-                    count = 9,
-                    columns = 3,
-                    modifier = Modifier.weight(1f).padding(horizontal = 12.dp)
+            // 管理菜单：Popup 必须是上面这个 Box 的子节点，坐标系才和 anchor 一致
+            val target = menuTarget
+            if (target != null) {
+                FavManageMenu(
+                    anchor = target.rect.translate(-containerOrigin.x, -containerOrigin.y),
+                    containerSize = containerSize,
+                    actions = when (val cell = target.cell) {
+                        is FavCell.Comic -> comicMenuActions(cell.entity)
+                        is FavCell.Folder -> folderMenuActions(cell.entity)
+                    },
+                    onDismiss = { menuTarget = null }
                 )
-            } else if (favorites.isEmpty()) {
-                EmptyState(if (searchQuery.isNotBlank()) "无匹配结果" else "暂无收藏")
-            } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(3),
-                    state = gridState,
-                    modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    // 底部留白 96dp（60 悬浮栏 + 10 边距 + 26 呼吸）：否则最后一行被悬浮导航栏压住
-                    contentPadding = PaddingValues(bottom = 96.dp)
-                ) {
-                    items(favorites.size) { i ->
-                        val fav = favorites[i]
-                        Box {
-                            ComicCard(
-                                comic = ComicItem(fav.id, fav.name, fav.author, fav.tags, cover = ensureCover(fav.cover, fav.id)),
-                                onClick = {
-                                    if (batchMode) {
-                                        selectedIds = if (fav.id in selectedIds) selectedIds - fav.id else selectedIds + fav.id
-                                    } else {
-                                        onComicClick(fav.id)
-                                    }
-                                },
-                                onLongClick = { if (!batchMode) longPressTarget = fav },
-                                imageLoader = com.baqian.jmcomic.JMComicApp.instance.favoriteLoader
-                            )
-                            if (batchMode && fav.id in selectedIds) {
-                                Icon(
-                                    Icons.Filled.CheckCircle,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).size(24.dp)
-                                )
-                            }
+            }
+
+            // 右下角按钮组：回到顶部 + 重加载失败封面
+            BottomRightButtons(
+                showBackToTop = gridState.firstVisibleItemIndex > 0 &&
+                    !com.baqian.jmcomic.data.SyncManager.isSyncing,
+                onBackToTop = { scope.launch { gridState.animateScrollToItem(0) } },
+                onReloadCovers = { coverReloadSignal.intValue++ }
+            )
+
+            // 同步进度 / 完成提示 / 同步中浮动按钮（沿用原有交互）
+            if (showSyncDialog && com.baqian.jmcomic.data.SyncManager.isSyncing) {
+                AlertDialog(
+                    onDismissRequest = { showSyncDialog = false },
+                    title = { Text("正在同步收藏") },
+                    text = {
+                        Column {
+                            Text("已同步 ${com.baqian.jmcomic.data.SyncManager.totalSynced} 条，当前第 ${com.baqian.jmcomic.data.SyncManager.currentPage} 页")
+                            Spacer(modifier = Modifier.height(8.dp))
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                         }
+                    },
+                    confirmButton = { TextButton(onClick = { showSyncDialog = false }) { Text("后台运行") } }
+                )
+            }
+
+            if (com.baqian.jmcomic.data.SyncManager.showDoneToast) {
+                LaunchedEffect(Unit) {
+                    com.baqian.jmcomic.data.SyncManager.dismissToast()
+                    load()
+                }
+                AlertDialog(
+                    onDismissRequest = { com.baqian.jmcomic.data.SyncManager.dismissToast() },
+                    title = { Text("同步完成") },
+                    text = { Text("共同步 ${com.baqian.jmcomic.data.SyncManager.totalSynced} 条收藏") },
+                    confirmButton = {
+                        TextButton(onClick = { com.baqian.jmcomic.data.SyncManager.dismissToast() }) { Text("确定") }
                     }
+                )
+            }
+
+            if (com.baqian.jmcomic.data.SyncManager.isSyncing && !showSyncDialog) {
+                FloatingActionButton(
+                    onClick = { showSyncDialog = true },
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).size(48.dp),
+                    containerColor = MaterialTheme.colorScheme.primaryContainer
+                ) {
+                    Icon(Icons.Filled.CloudSync, "同步中", modifier = Modifier.size(24.dp))
                 }
             }
         }
     }
 
-    // 右下角按钮组：回到顶部 + 重加载失败封面
-    BottomRightButtons(
-        showBackToTop = gridState.firstVisibleItemIndex > 0 && !com.baqian.jmcomic.data.SyncManager.isSyncing,
-        onBackToTop = { scope.launch { gridState.animateScrollToItem(0) } },
-        onReloadCovers = { coverReloadSignal.intValue++ }
-    )
+    // ───────────── 标签筛选面板 ─────────────
+    if (showFilter) {
+        TagFilterSheet(
+            stats = tagStats,
+            selected = selectedTags,
+            onToggle = { t ->
+                selectedTags = if (t in selectedTags) selectedTags - t else selectedTags + t
+            },
+            onClearAll = { selectedTags = emptySet() },
+            onDismiss = { showFilter = false }
+        )
+    }
 
-    // 同步进度弹窗
-    if (showSyncDialog && com.baqian.jmcomic.data.SyncManager.isSyncing) {
+    // ───────────── 新建文件夹 / 子文件夹 ─────────────
+    val newParent = newFolderParent
+    if (newParent != null) {
+        var name by remember(newParent) { mutableStateOf("") }
         AlertDialog(
-            onDismissRequest = { showSyncDialog = false },
-            title = { Text("正在同步收藏") },
+            onDismissRequest = { newFolderParent = null },
+            title = { Text(if (newParent.isEmpty()) "新建文件夹" else "新建子文件夹") },
+            text = {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("名称") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val n = name.trim()
+                    if (n.isNotEmpty()) {
+                        newFolderParent = null
+                        scope.launch { favRepo.createFolder(n, newParent); load(false) }
+                    }
+                }) { Text("创建") }
+            },
+            dismissButton = { TextButton(onClick = { newFolderParent = null }) { Text("取消") } }
+        )
+    }
+
+    // ───────────── 重命名文件夹 ─────────────
+    val renaming = renameTarget
+    if (renaming != null) {
+        var name by remember(renaming.id) { mutableStateOf(renaming.name) }
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("重命名文件夹") },
+            text = {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("名称") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val n = name.trim()
+                    renameTarget = null
+                    if (n.isNotEmpty()) scope.launch { favRepo.renameFolder(renaming.id, n); load(false) }
+                }) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("取消") } }
+        )
+    }
+
+    // ───────────── 删除文件夹（两种口径） ─────────────
+    val deleting = deleteTarget
+    if (deleting != null) {
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("删除文件夹") },
             text = {
                 Column {
-                    Text("已同步 ${com.baqian.jmcomic.data.SyncManager.totalSynced} 条，当前第 ${com.baqian.jmcomic.data.SyncManager.currentPage} 页")
-                    Spacer(modifier = Modifier.height(8.dp))
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    Text("「${deleting.name.ifBlank { "未命名文件夹" }}」里的子文件夹会上移到上一层。")
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        "默认只删这个文件夹，里面的本子上移到上一层；要让本子一起进回收站，点下面的红字。",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    TextButton(onClick = {
+                        deleteTarget = null
+                        if (currentFolder == deleting.id) currentFolder = deleting.parentId
+                        scope.launch { favRepo.deleteFolder(deleting.id, comicsToTrash = true); load(false) }
+                    }) { Text("文件夹与本子一起删（进回收站）", color = MaterialTheme.colorScheme.error) }
                 }
             },
-            confirmButton = { TextButton(onClick = { showSyncDialog = false }) { Text("后台运行") } }
+            confirmButton = {
+                TextButton(onClick = {
+                    deleteTarget = null
+                    if (currentFolder == deleting.id) currentFolder = deleting.parentId
+                    scope.launch { favRepo.deleteFolder(deleting.id, comicsToTrash = false); load(false) }
+                }) { Text("仅删除文件夹") }
+            },
+            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("取消") } }
         )
     }
 
-    // 同步完成提示
-    if (com.baqian.jmcomic.data.SyncManager.showDoneToast) {
-        LaunchedEffect(Unit) {
-            com.baqian.jmcomic.data.SyncManager.dismissToast()
-            load()
-        }
-        AlertDialog(
-            onDismissRequest = { com.baqian.jmcomic.data.SyncManager.dismissToast() },
-            title = { Text("同步完成") },
-            text = { Text("共同步 ${com.baqian.jmcomic.data.SyncManager.totalSynced} 条收藏") },
-            confirmButton = { TextButton(onClick = { com.baqian.jmcomic.data.SyncManager.dismissToast() }) { Text("确定") } }
+    // ───────────── 管理标签 ─────────────
+    val tagEditing = tagEditTarget
+    if (tagEditing != null) {
+        TagEditDialog(
+            comicName = tagEditing.name,
+            tags = tagMap[tagEditing.id].orEmpty(),
+            suggestions = tagStats.map { it.tag },
+            onAdd = { t -> scope.launch { favRepo.upsertTags(tagEditing.id, listOf(t), "custom"); load(false) } },
+            onRemove = { t -> scope.launch { favRepo.deleteTag(tagEditing.id, t); load(false) } },
+            onDismiss = { tagEditTarget = null }
         )
     }
 
-    // 右下角浮动同步指示按钮
-    if (com.baqian.jmcomic.data.SyncManager.isSyncing && !showSyncDialog) {
-        FloatingActionButton(
-            onClick = { showSyncDialog = true },
-            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).size(48.dp),
-            containerColor = MaterialTheme.colorScheme.primaryContainer
-        ) {
-            Icon(Icons.Filled.CloudSync, "同步中", modifier = Modifier.size(24.dp))
-        }
-    }
-
-    // 删除选中确认弹窗（移入回收站）
+    // ───────────── 批量删除确认 ─────────────
     if (showDeleteDialog) {
         AlertDialog(
             onDismissRequest = { showDeleteDialog = false },
             title = { Text("删除选中") },
             text = { Text("确定删除选中的 ${selectedIds.size} 本？将移入回收站。") },
-            confirmButton = { TextButton(onClick = {
-                showDeleteDialog = false
-                val ids = selectedIds.toList()
-                selectedIds = emptySet(); batchMode = false
-                scope.launch { repo.moveFavoritesToTrash(ids); load() }
-            }) { Text("删除", color = MaterialTheme.colorScheme.error) } },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDeleteDialog = false
+                    val ids = selectedIds.toList()
+                    selectedIds = emptySet(); batchMode = false
+                    scope.launch { repo.moveFavoritesToTrash(ids); load() }
+                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
             dismissButton = { TextButton(onClick = { showDeleteDialog = false }) { Text("取消") } }
         )
-    }
-
-    // 长按删除文件夹确认弹窗（其中漫画移入回收站，可恢复）
-    if (folderToDelete != null) {
-        AlertDialog(
-            onDismissRequest = { folderToDelete = null },
-            title = { Text("删除文件夹") },
-            text = { Text("确认删除文件夹「${folderToDelete!!.name}」及其中的漫画吗？删除后会移动至回收站，可恢复。") },
-            confirmButton = { TextButton(onClick = {
-                val fid = folderToDelete!!.id
-                folderToDelete = null
-                if (selectedFolder == fid) selectedFolder = null
-                scope.launch { repo.deleteFolderToTrash(fid); load() }
-            }) { Text("删除", color = MaterialTheme.colorScheme.error) } },
-            dismissButton = { TextButton(onClick = { folderToDelete = null }) { Text("取消") } }
-        )
-    }
-
-    } // end Box
     }
 }
 

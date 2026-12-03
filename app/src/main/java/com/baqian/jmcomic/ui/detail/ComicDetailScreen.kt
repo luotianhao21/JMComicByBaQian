@@ -1,6 +1,8 @@
 package com.baqian.jmcomic.ui.detail
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -16,7 +18,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -33,7 +37,7 @@ import com.baqian.jmcomic.data.repository.DataRepository
 import com.baqian.jmcomic.ui.components.*
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ComicDetailScreen(
     comicId: String,
@@ -45,6 +49,8 @@ fun ComicDetailScreen(
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    // 长按复制本子号用；Compose 的剪贴板 API 不需要额外权限
+    val clipboard = LocalClipboardManager.current
     val coverReloadSignal = remember { mutableIntStateOf(0) }
     var detail by remember { mutableStateOf<ComicDetail?>(null) }
     var loading by remember { mutableStateOf(true) }
@@ -173,6 +179,23 @@ fun ComicDetailScreen(
                             if (d.info.totalImages > 0) {
                                 Text("页数: ${d.info.totalImages}P", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
+                            // 本子号：搜索框支持直接贴 id / jm<id>，用户经常需要「说出」或「抄走」这个号。
+                            // 长按复制（点击留空）：避免误触后既没跳转也没反馈；
+                            // 小字号 + 低对比度，不抢标题与「开始阅读」的视觉层级。
+                            Text(
+                                text = "ID: $comicId",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                modifier = Modifier
+                                    .combinedClickable(
+                                        onClick = {},
+                                        onLongClick = {
+                                            clipboard.setText(AnnotatedString(comicId))
+                                            Toast.makeText(context, "已复制本子号 $comicId", Toast.LENGTH_SHORT).show()
+                                        }
+                                    )
+                                    .padding(vertical = 2.dp)
+                            )
                             Spacer(modifier = Modifier.height(8.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(onClick = {

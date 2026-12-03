@@ -7,9 +7,11 @@ import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.baqian.jmcomic.api.ImageRetryInterceptor
 import com.baqian.jmcomic.api.JMComicAPI
+import com.baqian.jmcomic.api.LocalCdnInterceptor
 import com.baqian.jmcomic.data.local.CacheManager
 import com.baqian.jmcomic.data.local.PreferenceManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -31,6 +33,16 @@ class JMComicApp : Application(), ImageLoaderFactory {
         appScope.launch(Dispatchers.IO) {
             CacheManager.evictIfNeeded(ctx, PreferenceManager(ctx).cacheMaxBytes.first())
         }
+        // 本地 CDN（局域网大硬盘机器）：启动时读一次配置，之后监听 Flow 变化。
+        // 拦截器只读这里的 @Volatile 缓存值，请求路径上不碰磁盘（见 LocalCdnInterceptor）。
+        appScope.launch(Dispatchers.IO) {
+            try {
+                val prefs = PreferenceManager(ctx)
+                LocalCdnInterceptor.updateConfig(prefs.getLocalCdnUrl(), prefs.getLocalCdnEnabled())
+                combine(prefs.localCdnUrl, prefs.localCdnEnabled) { url, on -> url to on }
+                    .collect { (url, on) -> LocalCdnInterceptor.updateConfig(url, on) }
+            } catch (_: Exception) { /* 读不到配置就当本地 CDN 关闭 */ }
+        }
         // 登记机器码到云端后台，用于统计软件使用量（匿名即可，失败静默）
         appScope.launch(Dispatchers.IO) {
             try {
@@ -50,6 +62,8 @@ class JMComicApp : Application(), ImageLoaderFactory {
         val client = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
+            // 先决定这一跳走不走本地 CDN，再由 ImageRetryInterceptor 做公网换线路自愈
+            .addInterceptor(LocalCdnInterceptor { api })
             .addInterceptor(ImageRetryInterceptor { api })
             .build()
         return ImageLoader.Builder(this)
@@ -65,6 +79,7 @@ class JMComicApp : Application(), ImageLoaderFactory {
         val client = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
+            .addInterceptor(LocalCdnInterceptor { api })
             .addInterceptor(ImageRetryInterceptor { api })
             .build()
         ImageLoader.Builder(this)
@@ -94,7 +109,13 @@ class JMComicApp : Application(), ImageLoaderFactory {
         val client = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
+            // 顺序很重要：DescrambleInterceptor 必须**最外层**
+            //  - 它按 URL 上的 ?scramble=<id> 判断要不要解密，并先剥掉 scramble/dv 再发请求；
+            //  - 若把 LocalCdnInterceptor 放它前面，URL 会先被改写成 /i/<token>（没有 scramble 参数），
+            //    解密就不会触发 → 打乱过的章节会花屏。
+            // 于是链条是：Descramble（剥参数）→ LocalCdn（改写到本地）→ OkHttp。
             .addInterceptor(com.baqian.jmcomic.api.DescrambleInterceptor())
+            .addInterceptor(LocalCdnInterceptor { api })
             .build()
         ImageLoader.Builder(this)
             .okHttpClient(client)

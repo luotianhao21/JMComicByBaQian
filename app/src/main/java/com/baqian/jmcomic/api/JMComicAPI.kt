@@ -722,6 +722,60 @@ class JMComicAPI(app: Context? = null) {
         return parse<Map<String, Any?>>(get("search", params))
     }
 
+    /**
+     * 搜索结果：`content` 解析结果 + `total` + `redirect_aid`。
+     *
+     * [redirectAid] 非空表示「服务端认定这是一个本子号，直接给出 id」，
+     * App 应当直接跳详情页（**不要**再读 content）。
+     */
+    data class SearchResult(
+        val list: List<Map<String, Any?>>,
+        val total: Int,
+        val redirectAid: String,
+    )
+
+    /**
+     * 搜索（带本子号重定向信息）。**不改变 [searchComic] 的行为**，两者复用同一套链路。
+     *
+     * 为什么必须单开一个入口：官方 `/search` 对「本子号」查询
+     * （实测 `1494625` / `jm1494625` / `JM1494625` 三种写法都一样）返回
+     * `{total:1, content:[], redirect_aid:"1494625"}` —— 内容列表**是空的**，
+     * 真正的结果只在 redirect_aid 里。
+     *
+     * 老 [searchComic] 只认 content，于是用户搜本子号永远得到「无搜索结果」，
+     * 只能自己猜 id 去点。这里把 redirect_aid 一并取出来交给 UI 层判断。
+     *
+     * 另外 redirect_aid 的实际取值有坑：空值可能是 `""`、`"0"`、null 或数字 0，
+     * 直接 `isNotEmpty()` 会把 `"0"` 当成有效 id 跳到一个不存在的详情页，
+     * 所以统一归一成「只认正数 id」。
+     */
+    suspend fun searchComicEx(q: String, p: Int = 1, s: String = ""): SearchResult? {
+        // 直接复用 searchComic 的请求/签名/排序收敛/解密链路（它返回的 Map 里本来就带 redirect_aid），
+        // 不另写一份 URL 拼接 —— 否则两处一旦漂移（比如以后又加参数），本子号搜索就会静默失灵。
+        val data = searchComic(q, p, s) ?: return null
+
+        val raw = data["content"] as? List<*>
+        val list = raw?.filterIsInstance<Map<String, Any?>>() ?: emptyList()
+
+        val total = when (val v = data["total"] ?: data["count"]) {
+            is Number -> v.toInt()
+            is String -> v.toIntOrNull() ?: 0
+            else -> 0
+        }
+
+        // "1494625.0" / 1494625 / "0" / "" 全部归一；只放行纯数字且 > 0 的 id
+        val redirectRaw = data["redirect_aid"]?.toString()?.substringBefore('.')?.trim().orEmpty()
+        val redirectAid = if (redirectRaw.isNotEmpty() && redirectRaw.toLongOrNull()?.let { it > 0 } == true) {
+            redirectRaw
+        } else ""
+
+        return SearchResult(
+            list = list,
+            total = if (total > 0) total else list.size,
+            redirectAid = redirectAid,
+        )
+    }
+
     suspend fun getComicDetail(id: String) = parse<Map<String, Any?>>(get("album", mapOf("id" to id)))
     suspend fun getComicRead(id: String) = parse<Map<String, Any?>>(get("comic_read", mapOf("id" to id)))
     suspend fun getComicChapters(id: String) = parse<Map<String, Any?>>(get("chapter", mapOf("id" to id)))

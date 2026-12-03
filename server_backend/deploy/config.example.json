@@ -1,0 +1,5 @@
+{
+  "jwt_secret": "CHANGE_ME_64_HEX_CHARS",
+  "admin_password": "CHANGE_ME_强密码",
+  "public_base_url": "http://124.221.150.117"
+}

@@ -1,0 +1,238 @@
+package com.baqian.jmcomic.api
+
+import android.util.Base64
+import android.util.Log
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.concurrent.TimeUnit
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+/**
+ * 本地 CDN（`server-local-cdn/`）的客户端：加密 token、URL 拼接、健康检查。
+ *
+ * ## 链接格式
+ * ```
+ * GET {base}/i/{token}
+ * token = base64url( iv(12) || AES-256-GCM(payload) || tag(16) )   // 去掉 '=' 填充
+ * payload = {"e":<exp 秒>,"p":"media/photos/1494625/00002.webp","pin":0}
+ * key     = sha256(LOCAL_CDN_SECRET)                                // 32 字节
+ * ```
+ * URL 里**不含扩展名**；服务端按 payload 里 `p` 的后缀推断 Content-Type。
+ *
+ * ## 两端逐字节一致（关键，改这里必须同步改 server-local-cdn/cdn.py）
+ * 服务端明文是 `json.dumps(payload, separators=(",", ":"), sort_keys=True)`，即
+ * **紧凑分隔符 + 键按字典序**。`e < p < pin`（`"p"` 比 `"pin"` 短，排序在前），
+ * 所以这里手工拼成 `{"e":…,"p":"…","pin":…}` —— 字段顺序与空格都被钉死，
+ * 不用 Gson/org.json（它们不保证键序，一旦顺序变了服务端 GCM 解出来就是另一串字节）。
+ * 服务端 `tests/test_token.py::test_payload_bytes_matches_app_side` 把这条不变量钉在测试里。
+ *
+ * ## 每次请求都是新 token，为什么不影响缓存
+ * IV 是随机的，所以同一个 path 每次生成的 token 都不同（URL 看起来一直在变）。
+ * 这不影响 Coil 的缓存：Coil 的 memory/DiskCache key 取自**原始请求 URL**
+ * （`ImageRequest.data`），而这个拦截器改写发生在 Coil 缓存层之下（OkHttp 层），
+ * 原始 `.../media/photos/...?dv=` 一直没变。服务端也只按 payload 里的 `p` 命中，
+ * 与 token 字面量无关。
+ *
+ * 顺带：token 里**只带路径 + 过期时间**，不带任何用户/设备信息，泄露一条链接只能取那一张图，
+ * 且在 `e + 300s` 之后自动失效。
+ */
+object LocalCdn {
+
+    private const val TAG = "LocalCdn"
+
+    /** GCM IV 长度（字节），必须与服务端 `cdn.IV_LEN` 一致 */
+    private const val IV_LEN = 12
+
+    /** GCM tag 长度（字节），必须与服务端 `cdn.TAG_LEN` 一致 */
+    private const val TAG_LEN = 16
+
+    /** GCM tag 位数（128 bit = 16 字节） */
+    private const val GCM_TAG_BITS = TAG_LEN * 8
+
+    private const val PATH_PREFIX = "media/"
+
+    // 路径字符白名单：与服务端 cdn._SEG_RE 对齐（JM 的路径只用这些字符）
+    private val SEGMENT_RE = Regex("^[A-Za-z0-9._-]{1,160}$")
+
+    private val random = SecureRandom()
+
+    /** sha256(secret) 作为 AES-256 密钥（服务端 derive_key 同算法） */
+    private val keyBytes: ByteArray by lazy {
+        MessageDigest.getInstance("SHA-256").digest(LOCAL_CDN_SECRET.toByteArray(Charsets.UTF_8))
+    }
+
+    private val aesKey: SecretKeySpec by lazy { SecretKeySpec(keyBytes, "AES") }
+
+    /** 健康检查用：2 秒硬超时（连不上就别让阅读页等） */
+    private val probeClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(2, TimeUnit.SECONDS)
+            .readTimeout(2, TimeUnit.SECONDS)
+            .callTimeout(2, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(false)
+            .build()
+    }
+
+    /** /stats 用：读盘统计比 health 稍慢，给 4 秒 */
+    private val statsClient: OkHttpClient by lazy {
+        probeClient.newBuilder().callTimeout(4, TimeUnit.SECONDS).build()
+    }
+
+    // ─────────────────────────── token ───────────────────────────
+
+    /**
+     * 生成 token。`path` 会被规范化（去前导 `/`），非法路径直接抛 [IllegalArgumentException]
+     * —— 调用方（拦截器）必须 try/catch 后放行原 URL。
+     */
+    fun tokenFor(path: String, ttlSeconds: Long = LOCAL_CDN_TOKEN_TTL, pin: Boolean = false): String {
+        val p = normalizePath(path)
+        val exp = System.currentTimeMillis() / 1000L + ttlSeconds
+        // 必须与服务端 json.dumps(..., sort_keys=True, separators=(",",":")) 一致
+        val plain = "{\"e\":$exp,\"p\":\"${jsonEscape(p)}\",\"pin\":${if (pin) 1 else 0}}"
+        val plainBytes = plain.toByteArray(Charsets.UTF_8)
+
+        val iv = ByteArray(IV_LEN)
+        random.nextBytes(iv)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, aesKey, GCMParameterSpec(GCM_TAG_BITS, iv))
+        // Java 的 GCM 输出就是 ct||tag（与服务端 pycryptodome 的 encrypt_and_digest 拼接一致）
+        val sealed = cipher.doFinal(plainBytes)
+
+        val out = ByteArray(IV_LEN + sealed.size)
+        System.arraycopy(iv, 0, out, 0, IV_LEN)
+        System.arraycopy(sealed, 0, out, IV_LEN, sealed.size)
+        return Base64.encodeToString(
+            out,
+            Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
+        )
+    }
+
+    /**
+     * `{base}/i/{token}`；base 结尾斜杠会被去掉，没写 scheme 时补 `http://`。
+     * base 为空或路径非法时返回空串（调用方据此不改写）。
+     */
+    fun urlFor(base: String, path: String, pin: Boolean = false): String {
+        val b = normalizeBase(base)
+        if (b.isEmpty()) return ""
+        return try {
+            "$b/i/${tokenFor(path, pin = pin)}"
+        } catch (e: Exception) {
+            Log.w(TAG, "urlFor 失败: ${e.message}")
+            ""
+        }
+    }
+
+    /**
+     * 从 JM / 代理 / 本地 CDN 的绝对 URL 里提取 `media/...`。
+     *
+     * 支持这三种形态（前两种是线上真实出现的）：
+     *  - `https://cdn-msp.jmdanjonproxy.vip/media/photos/1/00001.webp`
+     *  - `http://42.194.194.77/jm/img/media/photos/1/00001.webp?x=1`
+     *  - `http://192.168.3.2:8091/i/<token>` → 返回 null（已经是本地链接，别再改写）
+     */
+    fun pathOf(url: String): String? {
+        val u = url.trim()
+        if (u.isEmpty()) return null
+        val clean = u.substringBefore('?').substringBefore('#')
+        // 已经是本地 CDN 链接（路径第一段就是 /i/）→ 不再改写，交给服务端做 304
+        val schemeAt = clean.indexOf("://")
+        val pathAt = if (schemeAt >= 0) clean.indexOf('/', schemeAt + 3) else 0
+        if (pathAt >= 0 && clean.startsWith("/i/", pathAt)) return null
+        val idx = clean.indexOf("/$PATH_PREFIX")
+        if (idx < 0) return null
+        return try {
+            normalizePath(clean.substring(idx + 1))
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** 健康检查：`GET {base}/health`，2 秒超时；任何异常都当失败 */
+    suspend fun probe(base: String): Boolean = withContext(Dispatchers.IO) {
+        val b = normalizeBase(base)
+        if (b.isEmpty()) return@withContext false
+        try {
+            probeClient.newCall(Request.Builder().url("$b/health").get().build())
+                .execute()
+                .use { it.isSuccessful }
+        } catch (e: Exception) {
+            Log.w(TAG, "probe($b) 失败: ${e.message}")
+            false
+        }
+    }
+
+    /** `/stats` 原始 JSON（设置页展示条数/占用/磁盘；失败返回 null） */
+    suspend fun statsJson(base: String): String? = withContext(Dispatchers.IO) {
+        val b = normalizeBase(base)
+        if (b.isEmpty()) return@withContext null
+        try {
+            statsClient.newCall(Request.Builder().url("$b/stats").get().build())
+                .execute()
+                .use { resp -> if (resp.isSuccessful) resp.body?.string() else null }
+        } catch (e: Exception) {
+            Log.w(TAG, "stats($b) 失败: ${e.message}")
+            null
+        }
+    }
+
+    // ─────────────────────────── 工具 ───────────────────────────
+
+    /**
+     * 地址归一：去空白/结尾斜杠；`192.168.3.2:8091` 这种没写 scheme 的补 `http://`；
+     * 已经是 `http(s)://` 的原样保留。返回值可能是空串（地址非法）。
+     */
+    fun normalizeBase(raw: String): String {
+        var s = CryptoUtils.trimBom(raw)
+        if (s.isEmpty()) return ""
+        if (!s.startsWith("http://", ignoreCase = true) &&
+            !s.startsWith("https://", ignoreCase = true)
+        ) {
+            s = "http://$s"
+        }
+        s = s.trimEnd('/')
+        // 校验 host/port 能不能解析；解析不了的地址宁可不改写
+        val parsed = s.toHttpUrlOrNull() ?: return ""
+        return if (parsed.host.isBlank()) "" else s
+    }
+
+    /**
+     * 规范化路径：去前导 `/`，分段白名单校验（与服务端 `cdn.normalize_path` 同规则）。
+     * 非法（穿越 / 空段 / 非 `media/` 前缀）抛 [IllegalArgumentException]。
+     */
+    fun normalizePath(path: String): String {
+        var p = path.trim().replace('\\', '/')
+        while (p.startsWith("/")) p = p.substring(1)
+        require(p.isNotEmpty()) { "empty path" }
+        require(p.length <= 512) { "path too long" }
+        require(!p.contains("..") && !p.contains("//")) { "traversal" }
+        require(p.startsWith(PATH_PREFIX)) { "prefix not allowed: $p" }
+        p.split('/').forEach { seg ->
+            require(seg.isNotEmpty() && seg != "." && seg != "..") { "bad segment: $p" }
+            require(SEGMENT_RE.matches(seg)) { "bad segment: $p" }
+        }
+        return p
+    }
+
+    /** JSON 字符串转义（只处理会破坏文法/与 python 输出不一致的字符） */
+    private fun jsonEscape(s: String): String {
+        val sb = StringBuilder(s.length + 8)
+        for (ch in s) {
+            when (ch) {
+                '\\' -> sb.append("\\\\")
+                '"' -> sb.append("\\\"")
+                '\n' -> sb.append("\\n")
+                '\r' -> sb.append("\\r")
+                '\t' -> sb.append("\\t")
+                else -> if (ch < ' ') sb.append("\\u%04x".format(ch.code)) else sb.append(ch)
+            }
+        }
+        return sb.toString()
+    }
+}

@@ -1,0 +1,34 @@
+[Unit]
+Description=JMComicByBaQian Login/Sync Backend (gunicorn)
+Documentation=file:///srv/jmaccount/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=/srv/jmaccount
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+# 单机小流量：2 worker × 4 thread 足够，APK 上传/下载走 sendfile 不占 worker
+ExecStart=/srv/jmaccount/venv/bin/gunicorn \
+    --workers 2 \
+    --threads 4 \
+    --bind 127.0.0.1:8090 \
+    --timeout 300 \
+    --graceful-timeout 30 \
+    --access-logfile - \
+    --error-logfile - \
+    app:app
+Restart=always
+RestartSec=3
+# 只允许写数据目录与配置，其余只读
+ReadWritePaths=/srv/jmaccount/data /srv/jmaccount/config.json
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

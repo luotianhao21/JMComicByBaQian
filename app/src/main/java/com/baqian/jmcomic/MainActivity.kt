@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.launch
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
@@ -76,6 +77,54 @@ fun MainApp(prefs: PreferenceManager, repo: DataRepository) {
     // HomeViewModel 绑定到 Activity，tab 切换不会销毁
     val homeVm: HomeViewModel = viewModel()
     val items = listOf(BNav(Routes.HOME,"首页",Icons.Filled.Home,Icons.Outlined.Home),BNav(Routes.CATEGORIES,"分类",Icons.Filled.Category,Icons.Outlined.Category),BNav(Routes.PROFILE,"我的",Icons.Filled.Person,Icons.Outlined.Person))
+    // ── 云端更新：启动时静默检查一次（6h 节流在 UpdateChecker 内部），有新版才弹窗 ──
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val appScope = androidx.compose.runtime.rememberCoroutineScope()
+    val updatePrefs = remember { PreferenceManager(ctx) }
+    var pendingUpdate by remember { mutableStateOf<com.baqian.jmcomic.api.UpdateInfo?>(null) }
+    var updateDismissed by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        // 失败静默：网络异常/服务端不可用时绝不打扰用户
+        com.baqian.jmcomic.api.UpdateChecker.check(ctx, force = false)
+            .onSuccess { if (it != null) pendingUpdate = it }
+    }
+    val pending = pendingUpdate
+    if (pending != null) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { if (!pending.force) { updateDismissed = true; pendingUpdate = null } },
+            title = { Text("发现新版本 v${pending.versionName}") },
+            text = {
+                Column {
+                    if (pending.changelog.isNotBlank()) {
+                        Text(pending.changelog, fontSize = 13.sp)
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    Text(
+                        if (pending.size > 0) "安装包 ${pending.size / 1024} KB" else "安装包大小未知",
+                        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (pending.force) Text("该版本为强制更新", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingUpdate = null
+                    nav.navigate(Routes.UPDATE) { launchSingleTop = true }
+                }) { Text("立即更新") }
+            },
+            dismissButton = if (pending.force) null else {
+                {
+                    Row {
+                        TextButton(onClick = {
+                            appScope.launch { updatePrefs.setSkipVersion(pending.versionCode) }
+                            updateDismissed = true; pendingUpdate = null
+                        }) { Text("跳过此版本") }
+                        TextButton(onClick = { updateDismissed = true; pendingUpdate = null }) { Text("稍后") }
+                    }
+                }
+            }
+        )
+    }
     val backEntry by nav.currentBackStackEntryAsState()
     val dest = backEntry?.destination; val showBar = dest?.route in items.map{it.route}
     // 服务端配置的“代次”：ServerSetupScreen 保存成功后 +1，设置页据此重读 api.mode
@@ -190,9 +239,11 @@ fun MainApp(prefs: PreferenceManager, repo: DataRepository) {
             composable(Routes.TAGS_FAVORITES) { TagsFavoritesScreen(repo,{nav.popBackStack()}) }
             composable(Routes.HISTORY) { HistoryScreen(repo,{nav.navigate(Routes.comicDetail(it))},{nav.popBackStack()}) }
             composable(Routes.THEME) { ThemeSettingsScreen(prefs,{nav.popBackStack()}) }
-            composable(Routes.SETTINGS) { SettingsScreen(prefs,repo,{nav.popBackStack()},{nav.navigate(Routes.CACHE_SETTINGS)},{nav.navigate(Routes.THEME)},{nav.navigate(Routes.SETUP)}, serverEpoch = serverEpoch) }
+            composable(Routes.SETTINGS) { SettingsScreen(prefs,repo,{nav.popBackStack()},{nav.navigate(Routes.CACHE_SETTINGS)},{nav.navigate(Routes.THEME)},{nav.navigate(Routes.SETUP)},onLocalCdnClick={nav.navigate(Routes.LOCAL_CDN)},onUpdateClick={nav.navigate(Routes.UPDATE)},serverEpoch = serverEpoch) }
             composable(Routes.SETUP) { ServerSetupScreen(prefs, onSaved = { serverEpoch++ }, onBack = { nav.popBackStack() }) }
             composable(Routes.CACHE_SETTINGS) { CacheSettingsScreen(prefs,{nav.popBackStack()}) }
+            composable(Routes.LOCAL_CDN) { com.baqian.jmcomic.ui.profile.LocalCdnScreen(prefs){nav.popBackStack()} }
+            composable(Routes.UPDATE) { com.baqian.jmcomic.ui.profile.UpdateScreen({nav.popBackStack()}) }
             composable(Routes.BACKUP) { BackupScreen(repo,prefs,{nav.popBackStack()}) }
             composable(Routes.CLOUD_SYNC) { CloudSyncScreen(prefs,repo,{nav.popBackStack()}) }
             composable(Routes.TRASH) { TrashScreen(repo,{nav.navigate(Routes.comicDetail(it))},{nav.popBackStack()}) }

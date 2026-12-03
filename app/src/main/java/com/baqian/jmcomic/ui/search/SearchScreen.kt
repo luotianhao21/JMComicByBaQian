@@ -42,6 +42,16 @@ class SearchViewModel : ViewModel() {
     var loading by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
     var hasSearched by mutableStateOf(false)
+    /**
+     * 本子号搜索命中的 redirect_aid（非空 = 服务端让我们直接跳详情）。
+     * 由 UI 层消费：跳转后清回 null，避免返回本页时重复跳。
+     */
+    var redirectAid by mutableStateOf<String?>(null)
+    /**
+     * 最近一次被跳转的本子号。redirectAid 被消费后它仍然保留，
+     * 用于返回本页时显示「已跳转到 jm1494625」，而不是错误的「无搜索结果」。
+     */
+    var lastRedirectAid by mutableStateOf<String?>(null)
 
     fun doSearch(repo: DataRepository, q: String = query, p: Int = 1, s: String = sort) {
         if (q.isBlank()) return
@@ -50,7 +60,20 @@ class SearchViewModel : ViewModel() {
             query = q; sort = s
             try {
                 repo.addSearchHistory(q.trim())
-                val (list, total) = repo.searchComic(q.trim(), p, s)
+                val (list, total, aid) = repo.searchComicEx(q.trim(), p, s)
+                if (aid.isNotEmpty()) {
+                    // 本子号：官方只回 redirect_aid、content 为空。直接跳详情，
+                    // 结果列表保持空但**不**落到「无搜索结果」分支（见下面的 redirect 判断）。
+                    results = emptyList()
+                    totalResults = 0
+                    totalPages = 0
+                    page = p
+                    loading = false      // 转场前先清 loading，避免闪一下骨架/遮罩
+                    lastRedirectAid = aid
+                    redirectAid = aid
+                    return@launch
+                }
+                lastRedirectAid = null
                 results = list
                 totalResults = total
                 // 官方每页 80 条（JMComicAPI.SEARCH_PAGE_SIZE），页码必须与官方一致，否则翻页会错位/重复
@@ -86,6 +109,16 @@ fun SearchScreen(
     // 仅首次进入时用 initialQuery 触发搜索
     LaunchedEffect(Unit) {
         if (initialQuery.isNotBlank() && !vm.hasSearched) vm.doSearch(repo, initialQuery)
+    }
+
+    // 本子号搜索：服务端回了 redirect_aid → 直接进详情。
+    // 先跳转再清状态：跳转是导航（本页会离开组合），顺序反了会在空列表上闪一帧「无搜索结果」。
+    // hasSearched 保持 true —— 置回 false 会让首屏的 LaunchedEffect(Unit) 在返回时
+    // 又按 initialQuery 再搜一次 → 直接又跳详情，用户按返回键会被“弹回去”。
+    LaunchedEffect(vm.redirectAid) {
+        val aid = vm.redirectAid ?: return@LaunchedEffect
+        onComicClick(aid)
+        vm.redirectAid = null
     }
 
     // 翻页后回到列表顶部（仅页码真实变化时触发，排除从详情页返回等重组）
@@ -136,6 +169,8 @@ fun SearchScreen(
                         }
                     }
                 },
+                // 官方 /search 支持直接贴本子号（1494625 / jm1494625），命中时服务端回 redirect_aid
+                placeholder = "搜索本子 / 本子号（如 jm123456）",
                 modifier = Modifier
                     .padding(horizontal = 12.dp, vertical = 8.dp)
                     .onGloballyPositioned { searchBarBottom = with(density) { it.boundsInWindow().bottom.toDp() } }
@@ -170,6 +205,13 @@ fun SearchScreen(
                         modifier = Modifier.weight(1f).padding(horizontal = 12.dp)
                     )
                 // 请求完成且确实为空
+                // 两种情况要区分：本子号命中（redirect_aid 已跳详情，content 本来就是空的）
+                // 与真的没结果 —— 前者绝不能显示“无搜索结果”，否则用户会以为搜错了。
+                vm.results.isEmpty() && vm.redirectAid != null ->
+                    // 正在跳详情，空态不画（只有一帧，避免闪字）
+                    Spacer(modifier = Modifier.weight(1f))
+                vm.results.isEmpty() && vm.lastRedirectAid != null ->
+                    EmptyState("已跳转到本子号 ${vm.lastRedirectAid}，可继续搜索其他内容")
                 vm.results.isEmpty() -> EmptyState("无搜索结果")
                 else -> {
                     Box(modifier = Modifier.weight(1f)) {

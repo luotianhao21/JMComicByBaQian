@@ -1,0 +1,188 @@
+package com.baqian.jmcomic.api
+
+import android.util.Log
+import okhttp3.HttpUrl
+import okhttp3.Interceptor
+import okhttp3.Request
+import okhttp3.Response
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * 本地 CDN 拦截器：把图片请求改写成本地加密链接，失败自动回落。
+ *
+ * 挂在 Coil 的 OkHttpClient 上，顺序是 **LocalCdnInterceptor → ImageRetryInterceptor**：
+ * 前者决定「这一跳打不打本地」，后者负责「打到公网/JM 之后换线路自愈」。
+ *
+ * ## 判定
+ *  - 只处理 GET，且只处理图片请求：路径含 `/media/`，或 host 命中 JM 图片线路池
+ *    （`JMComicAPI.isImageRequest`，与 ImageRetryInterceptor 同一套判定）；
+ *  - 已经是本地链接（路径以 `/i/` 开头）→ 直接放行，不重复改写；
+ *  - `localCdnEnabled == false` / 地址为空 → 放行；
+ *  - 内网地址被判定为 down → 放行（走公开 CDN / JM 直连）。
+ *
+ * ## 回落策略（本次进程内）
+ * 失败定义与服务端约定一致：**连接异常 / 5xx / 200 但 0 字节**。
+ *  - 连续 2 次失败 → `localDown`，之后所有图片请求直接放行原 URL；
+ *  - 同时记一个 60 秒冷却截止时间，到点后允许再试一次（试成功就清空失败计数）；
+ *  - 4xx（400 token 错 / 410 过期 / 404 没这张图）**不算**本地不可用：只让**本次请求**
+ *    回落（400/410 说明服务在线，只是这条链接不对；404 说明图本来就没有）；
+ *  - 配置改动（开关/地址）会重置失败计数，用户在设置页点「测试连接」成功后也会重置。
+ *
+ * ## 性能
+ * `prefs` 只在 Application 初始化时读一次、之后靠 Flow 更新到这里的 @Volatile 字段，
+ * `intercept()` 里绝不做磁盘 IO / suspend 调用。
+ */
+class LocalCdnInterceptor(
+    private val apiProvider: () -> JMComicAPI? = { null },
+) : Interceptor {
+
+    companion object {
+        private const val TAG = "LocalCdnIcp"
+
+        /** 连续失败多少次判定本地 CDN 不可用 */
+        private const val MAX_FAILS = 2
+
+        /** 判定不可用后的冷却时间（毫秒） */
+        private const val COOLDOWN_MS = 60_000L
+
+        @Volatile private var enabled: Boolean = false
+
+        @Volatile private var base: String = ""
+
+        private val fails = AtomicInteger(0)
+
+        /** 冷却截止时间（SystemClock 的毫秒时间戳；0 = 没在冷却） */
+        @Volatile private var downUntil: Long = 0L
+
+        /** Application 初始化 / Flow 变化时调用；配置变了就重置失败状态 */
+        fun updateConfig(url: String, on: Boolean) {
+            val nb = LocalCdn.normalizeBase(url)
+            if (nb != base || on != enabled) {
+                Log.i(TAG, "本地 CDN 配置：enabled=$on base=${if (nb.isEmpty()) "<空>" else nb}")
+                fails.set(0)
+                downUntil = 0L
+            }
+            base = nb
+            enabled = on
+        }
+
+        /** 当前是否处于「判定不可用 + 冷却中」 */
+        fun isDown(nowMs: Long = System.currentTimeMillis()): Boolean =
+            fails.get() >= MAX_FAILS && nowMs < downUntil
+
+        /** 设置页「测试连接」成功后调用：清空失败计数，立刻恢复走本地 */
+        fun reset() {
+            fails.set(0)
+            downUntil = 0L
+        }
+
+        /** 记录一次成功（清空失败计数） */
+        fun noteSuccess() {
+            if (fails.get() != 0) fails.set(0)
+            downUntil = 0L
+        }
+
+        /** 记录一次失败；达到阈值就进入 60 秒冷却，之后允许再探一次 */
+        fun noteFailure(nowMs: Long = System.currentTimeMillis()) {
+            val n = fails.incrementAndGet()
+            if (n >= MAX_FAILS) {
+                downUntil = nowMs + COOLDOWN_MS
+                Log.w(TAG, "本地 CDN 连续失败 $n 次 → 回落原地址，${COOLDOWN_MS / 1000}s 后再试")
+            }
+        }
+
+        fun currentBase(): String = base
+
+        fun isEnabled(): Boolean = enabled
+
+        /** 调试/诊断用 */
+        fun statusText(): String = buildString {
+            append("enabled=").append(enabled)
+            append(" base=").append(base.ifEmpty { "<未设置>" })
+            append(" fails=").append(fails.get())
+            if (isDown()) append(" (冷却中)")
+        }
+    }
+
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val request = chain.request()
+        if (request.method != "GET") return chain.proceed(request)
+
+        // 快照一次，避免判断与改写之间被别的线程改掉
+        val cfgBase = base
+        if (!enabled || cfgBase.isEmpty()) return chain.proceed(request)
+
+        val url = request.url
+        if (url.encodedPath.startsWith("/i/")) return chain.proceed(request)
+        if (!isImageRequest(url)) return chain.proceed(request)
+        if (isDown()) return chain.proceed(request)
+
+        val path = LocalCdn.pathOf(url.toString()) ?: return chain.proceed(request)
+        val localUrl = LocalCdn.urlFor(cfgBase, path)
+        if (localUrl.isEmpty()) return chain.proceed(request)
+
+        val rewritten: Request = request.newBuilder()
+            .url(localUrl)
+            .build()
+
+        val local: Response = try {
+            chain.proceed(rewritten)
+        } catch (e: IOException) {
+            // 连接层失败（拒绝连接/超时/DNS）—— 本地机器没开或不在同一网络
+            Log.w(TAG, "本地 CDN 连接失败(${e.javaClass.simpleName})，回落 ${url.host}")
+            noteFailure()
+            return chain.proceed(request)
+        }
+
+        if (local.code == 304) {
+            // 服务端 ETag 命中：正常结果，不算失败
+            noteSuccess()
+            return local
+        }
+        if (!local.isSuccessful) {
+            if (local.code >= 500) {
+                // 5xx：本地服务在线但回源/落盘失败 → 算一次不可用
+                Log.w(TAG, "本地 CDN ${local.code}，回落 ${url.host}")
+                noteFailure()
+                local.close()
+                return chain.proceed(request)
+            }
+            // 4xx：链接/路径问题（token 过期、路径非法、图不存在）—— 只回本次，不判死
+            Log.w(TAG, "本地 CDN ${local.code}（不回退本地状态），本次走原地址")
+            local.close()
+            return chain.proceed(request)
+        }
+        if (isEmpty(local)) {
+            // 200 但 0 字节：JM 线路上偶发的坏响应，本地也会透传出来
+            Log.w(TAG, "本地 CDN 返回空 body，回落 ${url.host}")
+            noteFailure()
+            local.close()
+            return chain.proceed(request)
+        }
+
+        noteSuccess()
+        return local
+    }
+
+    /** 图片请求判定：与 ImageRetryInterceptor 一致（/media/ 或命中线路池） */
+    private fun isImageRequest(url: HttpUrl): Boolean {
+        if (url.encodedPath.contains("/media/")) return true
+        return try {
+            apiProvider()?.isImageRequest(url) == true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /** 200 但 0 字节 / 读不到内容 */
+    private fun isEmpty(resp: Response): Boolean {
+        val body = resp.body ?: return true
+        if (body.contentLength() == 0L) return true
+        return try {
+            resp.peekBody(1).bytes().isEmpty()
+        } catch (e: Exception) {
+            false
+        }
+    }
+}

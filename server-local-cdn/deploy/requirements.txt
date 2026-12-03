@@ -1,0 +1,6 @@
+Flask>=3.0,<4
+requests>=2.31,<3
+gunicorn>=21.2
+# AES-256-GCM 后端：首选 pycryptodome，缺失时用 cryptography（两者装一个就够）
+pycryptodome>=3.20
+cryptography>=42.0

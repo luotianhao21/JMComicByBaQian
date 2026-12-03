@@ -52,6 +52,15 @@ import kotlinx.coroutines.withContext
 val LocalCoverReloadSignal = staticCompositionLocalOf { mutableIntStateOf(0) }
 
 /**
+ * 卡片几何常量 —— 收藏页的「文件夹卡片」必须与 ComicCard **同宽同高同圆角**，
+ * 混排在同一个 LazyVerticalGrid 里才不会高低不齐。把三个值提出来共享，
+ * 以后调 ComicCard 的尺寸时文件夹卡片自动跟着变，不需要两处手改。
+ */
+val ComicCardCoverAspect: Float = 0.7f      // 封面区高/宽比
+val ComicCardTextBlockHeight: Dp = 52.dp    // 名称 + 作者文字区（固定高，加载态不跳动）
+val ComicCardCornerRadius: Dp = 8.dp
+
+/**
  * 把图片 URL 的 host 换成新线路（保留 path 与查询参数）。
  * 图片 CDN 有多条线路，个别线路会「200 但 0 字节」或 502，失败后换线路比原地重试更有效。
  */
@@ -207,7 +216,7 @@ fun ComicCard(
             onClick = onClick,
             onLongClick = longPressAction
         ),
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(ComicCardCornerRadius),
         // 预览卡片不做液态玻璃：用 compositeOver 合成出不透明底色，深浅模式都保持普通卡片观感
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.compositeOver(MaterialTheme.colorScheme.background))
     ) {
@@ -217,8 +226,8 @@ fun ComicCard(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .aspectRatio(0.7f)
-                        .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
+                        .aspectRatio(ComicCardCoverAspect)
+                        .clip(RoundedCornerShape(topStart = ComicCardCornerRadius, topEnd = ComicCardCornerRadius))
                 ) {
                     if (coverUrl.isNotEmpty()) {
                         SubcomposeAsyncImage(
@@ -249,7 +258,7 @@ fun ComicCard(
                         CoverPlaceholder()
                     }
                 }
-                Column(modifier = Modifier.padding(6.dp).height(52.dp)) {
+                Column(modifier = Modifier.padding(6.dp).height(ComicCardTextBlockHeight)) {
                     Text(
                         text = comic.name,
                         fontSize = 12.sp,

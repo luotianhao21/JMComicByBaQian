@@ -32,3 +32,13 @@ internal fun normalizeSearchSort(raw: String?): String {
  * 这类请求全部失败静默，绝不因为鉴权失败影响正常浏览。
  */
 const val SERVER_API_KEY = "jmbq-cdn-2026-7f3a91"
+
+
+/** 登录 / 云同步 / 标签 / 云端更新的服务端（原 42.194.194.77 已迁移） */
+const val LOGIN_SERVER_BASE = "http://124.221.150.117"
+
+/** 本地 CDN 的 token 密钥（AES-256-GCM），必须与服务端 config.json 的 cdn.secret 一致 */
+const val LOCAL_CDN_SECRET = "jmbq-local-cdn-2026-1203-9f3c1a7b"
+
+/** 本地 CDN token 有效期（秒） */
+const val LOCAL_CDN_TOKEN_TTL = 7L * 24 * 3600

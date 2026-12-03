@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  FileProvider 暴露的路径白名单（云端更新用）。
+  UpdateChecker 把 APK 下到 cacheDir/update/，所以这里只声明这一个 cache-path；
+  name 任意（只作内部标识），path 必须与实际落盘目录逐字一致，
+  否则 FileProvider.getUriForFile 会抛 IllegalArgumentException("Failed to find configured root")。
+  注意：绝不能声明 "." 或外部存储根 —— 那等于把整个缓存/存储暴露给任意拿到 Uri 的应用。
+-->
+<paths>
+    <cache-path name="update" path="update/"/>
+</paths>
