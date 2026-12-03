@@ -80,7 +80,7 @@ class JMComicApp : Application(), ImageLoaderFactory {
         // 只有阅读器内部创建局部 ImageLoader 带解密拦截器
         // 线路自愈：4xx/5xx 或 0 字节 → rotateImgHost() 换域名重试同一 path 一次
         val client = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             // 先决定这一跳走不走本地 CDN，再由 ImageRetryInterceptor 做公网换线路自愈
             .addInterceptor(LocalCdnInterceptor { api })
@@ -97,7 +97,7 @@ class JMComicApp : Application(), ImageLoaderFactory {
     /** 收藏图片专用 ImageLoader：缓存目录 cache_favorite（清理优先级最低） */
     val favoriteLoader: ImageLoader by lazy {
         val client = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .addInterceptor(LocalCdnInterceptor { api })
             .addInterceptor(ImageRetryInterceptor { api })
@@ -127,7 +127,7 @@ class JMComicApp : Application(), ImageLoaderFactory {
      */
     val readerLoader: ImageLoader by lazy {
         val client = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             // 顺序很重要：DescrambleInterceptor 必须**最外层**
             //  - 它按 URL 上的 ?scramble=<id> 判断要不要解密，并先剥掉 scramble/dv 再发请求；

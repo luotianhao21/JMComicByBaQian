@@ -89,7 +89,8 @@ fun FavoritesGrid(
     gridState: LazyGridState,
     selectionMode: Boolean,
     selectedIds: Set<String>,
-    imageLoader: ImageLoader?,
+    /** 传 null = 用全局单例（cache_cover），与详情页共享缓存 */
+    imageLoader: ImageLoader? = null,
     contentPadding: PaddingValues,
     onComicClick: (CachedComic) -> Unit,
     onFolderClick: (FavoriteFolderEntity) -> Unit,

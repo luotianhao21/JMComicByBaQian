@@ -95,6 +95,23 @@ class DataRepository(ctx: Context) {
         return buildCoverUrl(comicId, version)
     }
 
+    /**
+     * 给「已落库的收藏/回收站/历史」重建封面地址。
+     *
+     * 为什么必须在渲染时重建：库里的 cover 是**收藏那一刻**的绝对 URL。图片线路一换
+     * （42.194 → 本地 CDN → 官方 CDN），旧 URL 就指向已经不存在的域名，卡片会一直转圈；
+     * 而详情页每次都从 `/album` 重新解析，所以「详情能看、收藏里看不到」。
+     * 这里用当前 imgHost + id 重建，host 变化后无需迁移数据。
+     */
+    fun coverFor(comicId: String, stored: String): String {
+        val host = JMComicApp.instance.api.getImgHost().orEmpty()
+        val live = com.baqian.jmcomic.api.UrlRules.coverUrl(host, comicId, "")
+        // 库里的 `?v=` 保留：换封面后 update_at 会变，带 v 才能刷新缓存
+        if (live.isEmpty()) return stored
+        val v = stored.substringAfter("?v=", "")
+        return if (v.isNotEmpty()) "$live?v=$v" else live
+    }
+
     private fun buildCoverUrl(comicId: String, version: String = ""): String {
         val imgHost = JMComicApp.instance.api.getImgHost().orEmpty()
         // 封面走缩略图 /media/albums/{id}_3x4.jpg（不加密），不是阅读页原图；

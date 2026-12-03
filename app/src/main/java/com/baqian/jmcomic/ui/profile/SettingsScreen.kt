@@ -38,6 +38,14 @@ fun SettingsScreen(
     val serverUrl by prefs.serverUrl.collectAsState(initial = PreferenceManager.DEFAULT_SERVER_URL)
     val localCdnUrl by prefs.localCdnUrl.collectAsState(initial = PreferenceManager.DEFAULT_LOCAL_CDN_URL)
     val localCdnEnabled by prefs.localCdnEnabled.collectAsState(initial = true)
+    // 本地 CDN 探活结果（后台每 30~60s 更新一次），这里 3s 轮询读取即可
+    var localCdnAvailable by remember { mutableStateOf(com.baqian.jmcomic.api.LocalCdnInterceptor.isAvailable()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            localCdnAvailable = com.baqian.jmcomic.api.LocalCdnInterceptor.isAvailable()
+            kotlinx.coroutines.delay(3000)
+        }
+    }
     val serverEnabled by prefs.serverEnabled.collectAsState(initial = true)
     // 真正生效的线路在 api.mode（运行态），偏好里的 address/enabled 只是配置。
     // 旧实现读偏好，于是“改了地址”或“已自动降级直连”时 UI 说谎（P0-2）
@@ -264,8 +272,14 @@ fun SettingsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text("资源缓存服务器", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                            // 开关是「用户想不想用」，available 是「现在能不能用」——
+                            // 本机离线时只显示地址会让用户以为已经生效（实际上图片走官方 CDN）
                             Text(
-                                if (localCdnEnabled) localCdnUrl else "已关闭（图片走公开 CDN / JM 直连）",
+                                when {
+                                    !localCdnEnabled -> "已关闭（图片走 JM 官方 CDN）"
+                                    localCdnAvailable -> localCdnUrl
+                                    else -> "$localCdnUrl · 未连接，暂走官方 CDN"
+                                },
                                 fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                             )

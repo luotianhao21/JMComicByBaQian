@@ -61,10 +61,20 @@ import com.baqian.jmcomic.ui.components.*
 import kotlinx.coroutines.launch
 
 /** 确保封面 URL 有效：若为空则用 imgHost 动态构建 */
+/**
+ * 封面地址归一：**一律按当前图片线路重建**，不再“http 开头就放行”。
+ *
+ * 库里的 cover 是收藏那一刻的绝对 URL；图片线路换过（42.194 → 本地 CDN → 官方 CDN）之后，
+ * 旧 URL 指向已不存在的域名，卡片就永远转圈 —— 而详情页每次都从 /album 重新解析，所以
+ * 出现「详情能看、收藏里看不到」。重建后 host 变化不再需要迁移数据。
+ * 保留原 URL 上的 `?v=`（换封面后 update_at 会变，带 v 才能击穿缓存）。
+ */
 private fun ensureCover(cover: String, id: String): String {
-    if (cover.startsWith("http")) return cover
-    val imgHost = com.baqian.jmcomic.JMComicApp.instance.api.getImgHost()
-    return if (!imgHost.isNullOrEmpty() && id.isNotEmpty()) "$imgHost/media/albums/${id}_3x4.jpg" else cover
+    val imgHost = com.baqian.jmcomic.JMComicApp.instance.api.getImgHost().orEmpty().trimEnd('/')
+    if (imgHost.isEmpty() || id.isEmpty()) return cover
+    val base = "$imgHost/media/albums/${id}_3x4.jpg"
+    val v = cover.substringAfter("?v=", "")
+    return if (v.isNotEmpty()) "$base?v=$v" else base
 }
 
 /** 文件夹筛选 chip：单个 combinedClickable 同时支持点击（筛选）与长按（删除），避免嵌套点击冲突 */
@@ -270,7 +280,7 @@ fun FavoritesScreen(
             // 搜索态 / 全部本子：无视层级，把全部收藏平铺（最新收藏在前）
             favs.sortedByDescending { it.addTime }
                 .filter { matches(it) }
-                .map { FavCell.Comic(it, tagMap[it.id].orEmpty()) }
+                .map { c -> FavCell.Comic(c.copy(cover = ensureCover(c.cover, c.id)), tagMap[c.id].orEmpty()) }
         } else {
             // 树模式：文件夹永远排在本子前面 —— 这样「拖到第 i 个本子位」的索引
             // 与 sortIndex 的取值范围一致，落点计算不会因为文件夹插在中间而偏移
@@ -280,12 +290,12 @@ fun FavoritesScreen(
                     FavCell.Folder(
                         entity = f,
                         count = counts[f.id] ?: 0,
-                        previews = comicsIn(f.id, favs).take(4).map { it.cover }
+                        previews = comicsIn(f.id, favs).take(4).map { ensureCover(it.cover, it.id) }
                     )
                 }
             val comicCells = comicsIn(currentFolder, favs)
                 .filter { matches(it) }
-                .map { FavCell.Comic(it, tagMap[it.id].orEmpty()) }
+                .map { c -> FavCell.Comic(c.copy(cover = ensureCover(c.cover, c.id)), tagMap[c.id].orEmpty()) }
             folderCells + comicCells
         }
     }
@@ -503,7 +513,7 @@ fun FavoritesScreen(
                             gridState = gridState,
                             selectionMode = batchMode,
                             selectedIds = selectedIds,
-                            imageLoader = com.baqian.jmcomic.JMComicApp.instance.favoriteLoader,
+                            // 不传 imageLoader：用全局单例（cache_cover），与详情页/首页共享缓存
                             contentPadding = PaddingValues(bottom = 96.dp),
                             onComicClick = { comic ->
                                 if (batchMode) {
@@ -853,7 +863,6 @@ fun TrashScreen(
                                     if (batchMode) selectedIds = if (t.id in selectedIds) selectedIds - t.id else selectedIds + t.id
                                     else onComicClick(t.id)
                                 },
-                                imageLoader = com.baqian.jmcomic.JMComicApp.instance.favoriteLoader
                             )
                             if (batchMode && t.id in selectedIds) {
                                 Icon(
