@@ -53,8 +53,12 @@ class SearchViewModel : ViewModel() {
      */
     var lastRedirectAid by mutableStateOf<String?>(null)
 
+    /** 每次真正发起搜索自增；UI 据此把结果列表滚回顶部（换关键词/重新搜都算一次） */
+    var searchSeq by mutableIntStateOf(0)
+
     fun doSearch(repo: DataRepository, q: String = query, p: Int = 1, s: String = sort) {
         if (q.isBlank()) return
+        searchSeq++
         viewModelScope.launch {
             loading = true; error = null; hasSearched = true
             query = q; sort = s
@@ -128,6 +132,11 @@ fun SearchScreen(
             gridState.scrollToItem(0)
             lastScrolledPage = vm.page
         }
+    }
+    // 新的一次搜索（换了关键词 / 重新搜）→ 回到第一页顶部。
+    // 只看 page 不够：从第 1 页再搜第 1 页时 page 没变，列表会停在旧位置。
+    LaunchedEffect(vm.searchSeq) {
+        if (vm.searchSeq > 0) gridState.scrollToItem(0)
     }
 
     val sortOptions = listOf("最新" to "", "最多浏览" to "mv", "最多图片" to "mp", "最多爱心" to "tf")

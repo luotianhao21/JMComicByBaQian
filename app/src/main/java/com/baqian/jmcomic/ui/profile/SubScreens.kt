@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -123,7 +124,27 @@ fun FavoritesScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val gridState = rememberLazyGridState()
+    // ── 滚动位置：按「视图上下文」分开记 ──
+    // 之前全局只有一个 LazyGridState，导致进子文件夹后滚动会改掉父文件夹的位置，
+    // 换搜索词也沿用上一个词的偏移、不会回到顶部。现在每个上下文各一份 state + 保存的偏移。
+    // rememberSaveable：进详情页会离开组合，普通 remember 会被丢掉 → 返回时跳回顶部
+    val scrollPositions = rememberSaveable(
+        saver = androidx.compose.runtime.saveable.listSaver(
+            save = { m -> m.map { "${it.key}\u0001${it.value.first}\u0001${it.value.second}" } },
+            restore = { list ->
+                androidx.compose.runtime.mutableStateMapOf<String, Pair<Int, Int>>().apply {
+                    list.forEach { s ->
+                        val p = s.split('\u0001')
+                        if (p.size == 3) {
+                            val i = p[1].toIntOrNull() ?: 0
+                            val o = p[2].toIntOrNull() ?: 0
+                            put(p[0], i to o)
+                        }
+                    }
+                }
+            }
+        )
+    ) { androidx.compose.runtime.mutableStateMapOf<String, Pair<Int, Int>>() }
     val favRepo = remember(repo) { FavoritesRepository(repo, context) }
     val coverReloadSignal = remember { mutableIntStateOf(0) }
     val pathScroll = rememberScrollState()
@@ -141,6 +162,23 @@ fun FavoritesScreen(
     var tagMap by remember { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
     var tagStats by remember { mutableStateOf<List<TagCount>>(emptyList()) }
     var selectedTags by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    // 视图上下文：搜索（词+标签）优先，其次全部本子，最后按文件夹
+    val viewKey = when {
+        query.isNotBlank() || selectedTags.isNotEmpty() ->
+            "q:" + query.trim() + "|" + selectedTags.sorted().joinToString(",")
+        !treeMode -> "all"
+        else -> "folder:" + currentFolder
+    }
+    val gridState = remember(viewKey) {
+        val saved = scrollPositions[viewKey]
+        androidx.compose.foundation.lazy.grid.LazyGridState(saved?.first ?: 0, saved?.second ?: 0)
+    }
+    // 持续记录当前上下文的偏移；切走时最后一条就是下次恢复的位置
+    LaunchedEffect(viewKey, gridState) {
+        snapshotFlow { gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset }
+            .collect { scrollPositions[viewKey] = it }
+    }
 
     var showFilter by remember { mutableStateOf(false) }
     var menuTarget by remember { mutableStateOf<FavMenuTarget?>(null) }
