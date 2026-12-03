@@ -1,5 +1,6 @@
 package com.baqian.jmcomic.api
 
+import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
@@ -154,18 +155,42 @@ object LocalCdn {
         }
     }
 
-    /** 健康检查：`GET {base}/health`，2 秒超时；任何异常都当失败 */
-    suspend fun probe(base: String): Boolean = withContext(Dispatchers.IO) {
+    /** 探活结果：reachable=网络通，secretOk=密钥一致（决定图片能不能取到） */
+    data class ProbeResult(val reachable: Boolean, val secretOk: Boolean, val ms: Long)
+
+    /**
+     * 健康检查：先 `GET {base}/health`，再用一枚临时 token 打 `GET {base}/verify/{token}`。
+     *
+     * 为什么不能只看 /health：密钥两端不一致时 /health 依然 200，但每张图都会 400，
+     * 设置页会给出「连接成功」的假阳性（AUDIT-v1.1.1 P1-4）。
+     */
+    suspend fun probeDetailed(base: String): ProbeResult = withContext(Dispatchers.IO) {
         val b = normalizeBase(base)
-        if (b.isEmpty()) return@withContext false
-        try {
+        if (b.isEmpty()) return@withContext ProbeResult(false, false, 0)
+        val t0 = SystemClock.elapsedRealtime()
+        val reachable = try {
             probeClient.newCall(Request.Builder().url("$b/health").get().build())
-                .execute()
-                .use { it.isSuccessful }
+                .execute().use { it.isSuccessful }
         } catch (e: Exception) {
-            Log.w(TAG, "probe($b) 失败: ${e.message}")
+            Log.w(TAG, "probe($b) /health 失败: ${e.message}")
             false
         }
+        if (!reachable) return@withContext ProbeResult(false, false, SystemClock.elapsedRealtime() - t0)
+        val secretOk = try {
+            val token = tokenFor("media/albums/1_3x4.jpg", ttlSeconds = 300)
+            probeClient.newCall(Request.Builder().url("$b/verify/$token").get().build())
+                .execute().use { it.code == 200 }
+        } catch (e: Exception) {
+            Log.w(TAG, "probe($b) /verify 失败: ${e.message}")
+            false
+        }
+        ProbeResult(true, secretOk, SystemClock.elapsedRealtime() - t0)
+    }
+
+    /** 兼容旧调用：只有「网络通 + 密钥对」才算可用 */
+    suspend fun probe(base: String): Boolean {
+        val r = probeDetailed(base)
+        return r.reachable && r.secretOk
     }
 
     /** `/stats` 原始 JSON（设置页展示条数/占用/磁盘；失败返回 null） */

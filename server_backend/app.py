@@ -428,9 +428,13 @@ def sync_meta():
 
 # ---------------------------------------------------------------------------
 # 标签同步（v1.1.1 新增）
-#   POST /api/tags/sync   追加写入（不删除未提交的旧标签）
+#   POST /api/tags/sync   覆盖写入（以本次提交为准，未提交的旧标签会被删除）
 #   GET  /api/tags        取该设备的全部标签
 #   GET  /api/tags/stats  按标签聚合，COUNT(DISTINCT comic_id) 降序
+#
+# 为什么是覆盖而不是追加：客户端删除标签后若服务端只增不减，筛选面板会永远残留
+# 已删除的标签、点进去还是 0 条（AUDIT-v1.1.1 P1-2）。items 里出现的每本漫画
+# 都视为「该本的完整标签集合」，没出现的漫画不受影响。
 # ---------------------------------------------------------------------------
 def _norm_machine(value):
     """机器码校验：只接受安全字符，返回原始（去空白）或 None。"""
@@ -485,12 +489,16 @@ def tags_sync():
         cid = str(it.get("comic_id") or "").strip()
         if not COMIC_ID_RE.match(cid):
             continue
+        # 空数组也允许：表示「这本的所有标签都被用户删掉了」，需要清空
         tags = _norm_tags(it.get("tags"))
-        if not tags:
-            continue
         source = str(it.get("source") or "jm").strip()[:16] or "jm"
+        keep = set(tags)
+        existing = {
+            r[0] for r in db.execute(
+                "SELECT tag FROM comic_tags WHERE machine=? AND comic_id=?", (machine, cid)
+            )
+        }
         for name in tags:
-            # 追加语义：已存在的标签只刷新来源/时间，未提交的旧标签保留
             db.execute(
                 """INSERT INTO comic_tags (machine, comic_id, tag, source, updated_at)
                    VALUES (?,?,?,?,?)
@@ -498,6 +506,11 @@ def tags_sync():
                      source=excluded.source,
                      updated_at=excluded.updated_at""",
                 (machine, cid, name, source, now),
+            )
+        for name in existing - keep:
+            db.execute(
+                "DELETE FROM comic_tags WHERE machine=? AND comic_id=? AND tag=?",
+                (machine, cid, name),
             )
     db.commit()
     updated = db.total_changes - before

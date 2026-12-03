@@ -173,9 +173,14 @@ object UpdateChecker {
         // 服务端数据可能落后于本机（灰度回滚 / 用户装了内测包）：不高于当前版本一律当“已是最新”
         if (newCode <= versionCode) return@withContext Result.success(null)
 
-        // 用户明确「跳过此版本」：同一个 versionCode 不再提示
+        // 用户明确「跳过此版本」：同一个 versionCode 不再提示。
+        // 但服务端标记 force（或本机低于 min_version_code）时必须压过「跳过」，
+        // 否则用户跳过一次就再也收不到强制更新（AUDIT-v1.1.1 P2）。
+        val serverForce = d.bool("force")
+        val minCode = d.int("min_version_code")
+        val mustInstall = serverForce || (minCode > 0 && versionCode < minCode)
         val skip = runCatching { prefs.skipVersion.first() }.getOrDefault(0)
-        if (skip != 0 && skip == newCode) return@withContext Result.success(null)
+        if (!mustInstall && skip != 0 && skip == newCode) return@withContext Result.success(null)
 
         val info = UpdateInfo(
             versionCode = newCode,
@@ -184,7 +189,7 @@ object UpdateChecker {
             size = d.long("size"),
             sha256 = d.str("sha256"),
             changelog = d.str("changelog"),
-            force = d.bool("force"),
+            force = mustInstall,
         )
         if (info.url.isBlank()) {
             // 没有下载地址的“更新”装不上，当成无更新，避免 UI 卡在一个点了没反应的按钮上
@@ -236,22 +241,30 @@ object UpdateChecker {
             var read = 0L
             var lastPct = -1
 
-            body.byteStream().use { input ->
-                target.outputStream().use { out ->
-                    val buf = ByteArray(64 * 1024)
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        out.write(buf, 0, n)
-                        md.update(buf, 0, n)
-                        read += n
-                        if (total > 0) {
-                            val pct = ((read * 100) / total).toInt().coerceIn(0, 100)
-                            if (pct != lastPct) { lastPct = pct; onProgress(pct) }
+            // 断网/对端关闭都可能在 read 里抛 IOException；这里必须兜住，
+            // 否则异常会穿出 Result<File> 契约，UI 的 fold 接不到 → 卡在「下载中」甚至崩溃（AUDIT P1-7）
+            try {
+                body.byteStream().use { input ->
+                    target.outputStream().use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                            md.update(buf, 0, n)
+                            read += n
+                            if (total > 0) {
+                                val pct = ((read * 100) / total).toInt().coerceIn(0, 100)
+                                if (pct != lastPct) { lastPct = pct; onProgress(pct) }
+                            }
                         }
+                        out.flush()
                     }
-                    out.flush()
                 }
+            } catch (e: Exception) {
+                target.delete()
+                Log.w(TAG, "下载中断：${e.javaClass.simpleName}: ${e.message}")
+                return@withContext Result.failure(IOException("下载中断：${e.message ?: e.javaClass.simpleName}", e))
             }
 
             if (read <= 0) {

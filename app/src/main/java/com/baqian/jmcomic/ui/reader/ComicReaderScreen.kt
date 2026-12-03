@@ -548,7 +548,7 @@ fun ComicReaderScreen(
                                     IconButton(onClick = {
                                         if (isFavorite) {
                                             scope.launch {
-                                                repo.db.comicDao().updateFav(comicId, false)
+                                                repo.unfavorite(comicId)
                                                 isFavorite = false
                                                 Toast.makeText(context, "已取消收藏", Toast.LENGTH_SHORT).show()
                                             }

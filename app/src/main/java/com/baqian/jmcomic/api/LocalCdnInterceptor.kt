@@ -141,15 +141,10 @@ class LocalCdnInterceptor(
             return local
         }
         if (!local.isSuccessful) {
-            if (local.code >= 500) {
-                // 5xx：本地服务在线但回源/落盘失败 → 算一次不可用
-                Log.w(TAG, "本地 CDN ${local.code}，回落 ${url.host}")
-                noteFailure()
-                local.close()
-                return chain.proceed(request)
-            }
-            // 4xx：链接/路径问题（token 过期、路径非法、图不存在）—— 只回本次，不判死
-            Log.w(TAG, "本地 CDN ${local.code}（不回退本地状态），本次走原地址")
+            // 5xx 与 4xx 都只影响「这一张图」，不判定本地 CDN 不可用：
+            // 服务端对「上游这条线路 502/确实没有这张图」都会透传 5xx/404，
+            // 若按失败计数，连续两张坏图就会让整个本地 CDN 冷却 60s（AUDIT-v1.1.1 P1-3）。
+            Log.w(TAG, "本地 CDN ${local.code}，本次回落 ${url.host}（不影响本地可用状态）")
             local.close()
             return chain.proceed(request)
         }

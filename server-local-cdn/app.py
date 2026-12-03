@@ -129,6 +129,20 @@ def create_app(settings=None, store=None, cache=None, fetcher=None, maintenance=
         resp.headers["X-Blob"] = rec["sha256"][:16]
         return resp
 
+    # -- token 自检（App 设置页「测试连接」用）--------------------------------
+    # 只验签不取图：密钥不一致时立刻 400，避免 /health 正常却每张图都 400 的假阳性
+    @app.route("/verify/<token>", methods=["GET"])
+    def verify(token):
+        try:
+            payload = cdn.decode_token(token, settings.secret)
+        except cdn.ExpiredError as e:
+            return err(410, "token expired: %s" % e, reason="expired")
+        except cdn.TokenError as e:
+            return err(400, "bad token: %s" % e, reason="token")
+        except cdn.PathError as e:
+            return err(400, "bad path: %s" % e, reason="path")
+        return jsonify({"ok": True, "path": payload["p"], "exp": payload.get("e")})
+
     # -- 健康 / 统计 -----------------------------------------------------
     @app.get("/health")
     def health():

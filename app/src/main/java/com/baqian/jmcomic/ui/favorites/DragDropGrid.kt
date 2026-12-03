@@ -116,14 +116,21 @@ fun FavoritesGrid(
             ?.let { return (it as FavCell.Folder) to -1 }
         val comics = cells.filterIsInstance<FavCell.Comic>().filter { it.key != draggedKey }
         if (comics.isEmpty()) return null to -1
-        var best = comics.size - 1
+        // 插入位语义：命中最近的格子后，再看落点在它「之后」还是「之前」。
+        // 只取 0..size-1 会导致最后一个位置永远拖不到（AUDIT-v1.1.1 P1-6）。
+        var best = comics.size
         var bestDist = Float.MAX_VALUE
         comics.forEachIndexed { i, c ->
             val r = ctrl.rects[c.key] ?: return@forEachIndexed
             val d = (r.center - rootPos).getDistance()
-            if (d < bestDist) { bestDist = d; best = i }
+            if (d < bestDist) {
+                bestDist = d
+                val sameRow = kotlin.math.abs(rootPos.y - r.center.y) < r.height / 2f
+                val after = if (sameRow) rootPos.x > r.center.x else rootPos.y > r.center.y
+                best = if (after) i + 1 else i
+            }
         }
-        return null to best
+        return null to best.coerceIn(0, comics.size)
     }
 
     LazyVerticalGrid(
@@ -141,18 +148,8 @@ fun FavoritesGrid(
                 modifier = Modifier
                     .onGloballyPositioned { c -> ctrl.rects[cell.key] = c.boundsInRoot() }
                     .zIndex(if (dragged) 1f else 0f)
-                    .graphicsLayer {
-                        if (dragged) {
-                            translationX = ctrl.offset.x
-                            translationY = ctrl.offset.y
-                            // 轻微放大 + 投影：让「拿起来了」一眼可见；其它卡片不做让位动画，
-                            // 但网格是固定格子布局，跳过动画也不会错位（只是原地留下空位）
-                            scaleX = 1.06f
-                            scaleY = 1.06f
-                            shadowElevation = 10.dp.toPx()
-                            shape = RoundedCornerShape(ComicCardCornerRadius)
-                        }
-                    }
+                    // 变换放在**内层**：若把 translation 加在带 pointerInput 的这一层，
+                    // Compose 会用变换后的坐标派发事件，位移被自己抵消 → 跟手漂移（AUDIT-v1.1.1 P1-5）
                     .pointerInput(cell.key, selectionMode, dragEnabled) {
                         // 只有本子可拖：文件夹顺序由 sortOrder 管，且拖文件夹还要处理
                         // “拖进自己的子孙”这类非法落点，收益低、风险高（需求也只要求本子可拖）。
@@ -193,6 +190,20 @@ fun FavoritesGrid(
                         )
                     }
             ) {
+              Box(
+                modifier = Modifier.graphicsLayer {
+                    if (dragged) {
+                        translationX = ctrl.offset.x
+                        translationY = ctrl.offset.y
+                        // 轻微放大 + 投影：让「拿起来了」一眼可见；其它卡片不做让位动画，
+                        // 但网格是固定格子布局，跳过动画也不会错位（只是原地留下空位）
+                        scaleX = 1.06f
+                        scaleY = 1.06f
+                        shadowElevation = 10.dp.toPx()
+                        shape = RoundedCornerShape(ComicCardCornerRadius)
+                    }
+                }
+              ) {
                 when (cell) {
                     is FavCell.Folder -> FolderCard(
                         name = cell.entity.name.ifBlank { "未命名文件夹" },
@@ -228,6 +239,7 @@ fun FavoritesGrid(
                         }
                     }
                 }
+              }
             }
         }
     }

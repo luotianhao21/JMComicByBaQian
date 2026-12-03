@@ -11,7 +11,7 @@ import com.google.gson.Gson
 class DataRepository(ctx: Context) {
     private val api get() = JMComicApp.instance.api
     private val prefs = PreferenceManager(ctx)
-    val db = Room.databaseBuilder(ctx.applicationContext, AppDatabase::class.java, "jmcomic.db").addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).fallbackToDestructiveMigration().build()
+    val db = Room.databaseBuilder(ctx.applicationContext, AppDatabase::class.java, "jmcomic.db").addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build()
     private val gson = Gson()
 
     /** 最近一次 /promote 返回的首页板块（含各板块内联漫画），供“查看更多”页直接复用，保证与首页横向预览一致。 */
@@ -317,6 +317,17 @@ class DataRepository(ctx: Context) {
             if (tagRows.isNotEmpty()) db.comicTagDao().upsertAll(tagRows)
         }
     }
+    /**
+     * 取消收藏的唯一入口：`cached_comics` 之外还要清 `favorite_items`（树位置）与 `comic_tags`（标签），
+     * 否则文件夹「N 本」虚高、筛选面板出现幽灵标签（AUDIT-v1.1.1 P1-1）。
+     * 详情页/阅读页原先直接调 `comicDao().updateFav(false)`，绕过了这里。
+     */
+    suspend fun unfavorite(id: String) {
+        db.comicDao().updateFav(id, false)
+        db.favoriteItemDao().delete(id)
+        db.comicTagDao().deleteByComic(id)
+    }
+
     suspend fun toggleFavorite(c: CachedComic) {
         db.comicDao().updateFav(c.id, !c.isFavorite)
         if (c.isFavorite) {

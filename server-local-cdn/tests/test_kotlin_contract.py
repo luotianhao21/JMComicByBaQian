@@ -88,8 +88,14 @@ def test_path_rules_match():
 
 
 def test_fallback_policy_declared():
-    """回落策略的两个数字（连续 2 次失败 / 60 秒冷却）必须与服务端文档一致。"""
+    """回落策略的两个数字（连续 2 次失败 / 60 秒冷却）必须与服务端文档一致。
+
+    注意 v1.1.1 审计后语义调整为：只有**连接层失败/空 body** 计入「本地不可用」，
+    HTTP 4xx/5xx 只影响当次请求 —— 否则上游两条坏图就会让本地 CDN 整体冷却 60s。
+    """
     src = _read(INTERCEPTOR)
     assert "MAX_FAILS = 2" in src
     assert "COOLDOWN_MS = 60_000L" in src
-    assert "code >= 500" in src
+    # 5xx 不应再出现在「计失败」分支里
+    assert "local.code >= 500" not in src
+    assert "不影响本地可用状态" in src

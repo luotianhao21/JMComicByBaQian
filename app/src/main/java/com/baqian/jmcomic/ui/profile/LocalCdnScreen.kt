@@ -101,8 +101,13 @@ fun LocalCdnScreen(
             }
             runtime = LocalCdnInterceptor.statusText()
             busy = false
+            val detail = LocalCdn.probeDetailed(base)
             snackbar.showSnackbar(
-                if (reachable) "连接成功（${latencyMs}ms）" else "连接失败：检查地址/端口与同一局域网"
+                when {
+                    !detail.reachable -> "连接失败：检查地址/端口与同一局域网"
+                    !detail.secretOk -> "服务在线，但密钥不一致（检查 cdn.secret 与 App 的 LOCAL_CDN_SECRET）"
+                    else -> "连接成功（${latencyMs}ms，密钥已校验）"
+                }
             )
         }
     }

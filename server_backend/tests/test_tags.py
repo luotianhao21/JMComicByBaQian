@@ -8,7 +8,7 @@ def sync(client, items, machine=MACHINE):
     return client.post("/api/tags/sync", json={"machine": machine, "items": items})
 
 
-def test_sync_appends_and_counts(client):
+def test_sync_replaces_and_counts(client):
     r = sync(client, [
         {"comic_id": "1494625", "tags": ["巨乳", "C108"]},
         {"comic_id": "1494626", "tags": ["巨乳", "全彩", "中文"]},
@@ -27,12 +27,24 @@ def test_sync_appends_and_counts(client):
     }
 
 
-def test_sync_is_append_not_replace(client):
-    """第二次只提交部分标签，旧标签必须保留（追加语义）。"""
+def test_sync_replaces_removed_tags(client):
+    """第二次提交视为「该本的完整标签集合」，未提交的旧标签必须被删掉。
+
+    追加语义会让用户删掉的标签永远留在筛选面板里（AUDIT-v1.1.1 P1-2）。
+    """
     sync(client, [{"comic_id": "1", "tags": ["a", "b"]}])
     sync(client, [{"comic_id": "1", "tags": ["b", "c"]}])
     data = client.get("/api/tags", query_string={"machine": MACHINE}).get_json()["data"]
-    assert data["1"] == ["a", "b", "c"]
+    assert data["1"] == ["b", "c"]
+
+
+def test_sync_empty_list_clears_comic(client):
+    """显式提交空数组 = 这本的标签被删光，服务端要清空；未提交的漫画不受影响。"""
+    sync(client, [{"comic_id": "1", "tags": ["a"]}, {"comic_id": "2", "tags": ["b"]}])
+    sync(client, [{"comic_id": "1", "tags": []}])
+    data = client.get("/api/tags", query_string={"machine": MACHINE}).get_json()["data"]
+    assert "1" not in data
+    assert data["2"] == ["b"]
 
 
 def test_sync_truncates_tag_count_and_length(client):
