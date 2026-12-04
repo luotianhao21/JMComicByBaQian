@@ -30,6 +30,8 @@ import coil.compose.AsyncImage
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 import android.widget.Toast
+import com.baqian.jmcomic.data.download.ComicDownloader
+import com.baqian.jmcomic.data.local.DownloadEntity
 import com.baqian.jmcomic.data.local.FavoriteFolderEntity
 import com.baqian.jmcomic.data.model.ComicDetail
 import com.baqian.jmcomic.data.model.ComicItem
@@ -58,6 +60,12 @@ fun ComicDetailScreen(
     var descExpanded by remember { mutableStateOf(false) }
     var showFolderDialog by remember { mutableStateOf(false) }
     var isFavorite by remember { mutableStateOf(false) }
+    // 离线下载：DB 里的聚合记录（按钮状态） + 进程内实时进度（转圈）
+    var dlEntity by remember { mutableStateOf<DownloadEntity?>(null) }
+    var showDownloadMenu by remember { mutableStateOf(false) }
+    val liveDownloads by ComicDownloader.states.collectAsState()
+    val dlState = liveDownloads[comicId]
+    val exportAction = rememberExportAction()
 
     fun load() {
         scope.launch {
@@ -68,6 +76,8 @@ fun ComicDetailScreen(
                 detail?.let { repo.addWatchHistory(it.info) }
                 // 检查收藏状态
                 isFavorite = repo.db.comicDao().getById(comicId)?.isFavorite == true
+                // 读取离线下载记录（决定下载按钮显示哪个图标）
+                dlEntity = runCatching { repo.db.downloadDao().get(comicId) }.getOrNull()
                 error = if (detail == null) "加载失败" else null
             } catch (e: Exception) { error = e.message ?: "加载失败" }
             loading = false
@@ -75,6 +85,11 @@ fun ComicDetailScreen(
     }
 
     LaunchedEffect(comicId) { load() }
+
+    // 下载状态一变（开始/暂停/完成/失败）就重读记录，按钮图标与进度圈随之更新
+    LaunchedEffect(dlState) {
+        dlEntity = runCatching { repo.db.downloadDao().get(comicId) }.getOrNull()
+    }
 
     if (showFolderDialog && detail != null) {
         FavoriteFolderDialog(
@@ -84,6 +99,51 @@ fun ComicDetailScreen(
             onSuccess = { folderName ->
                 isFavorite = true
                 Toast.makeText(context, "已收藏至「$folderName」", Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
+
+    // 已下载时的管理弹窗：导出到本机 / 删除离线文件
+    if (showDownloadMenu && detail != null) {
+        val entity = dlEntity
+        AlertDialog(
+            onDismissRequest = { showDownloadMenu = false },
+            title = { Text("本子已下载") },
+            text = {
+                Column {
+                    Text(
+                        if (entity != null) "共 ${entity.chaptersDone}/${entity.chaptersTotal} 章 · " +
+                            "${entity.donePages}/${entity.totalPages} 页 · " +
+                            com.baqian.jmcomic.data.local.CacheManager.formatSize(entity.sizeBytes)
+                        else "离线图片已就绪",
+                        fontSize = 13.sp
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        "导出时可自己选择保存位置，目录结构为 <所选目录>/$comicId/<章节号>/",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDownloadMenu = false
+                    exportAction(comicId, detail!!.info.name)
+                }) { Text("导出到本机") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        showDownloadMenu = false
+                        scope.launch {
+                            ComicDownloader.remove(context, repo, comicId)
+                            dlEntity = null
+                            Toast.makeText(context, "已删除离线文件", Toast.LENGTH_SHORT).show()
+                        }
+                    }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                    TextButton(onClick = { showDownloadMenu = false }) { Text("关闭") }
+                }
             }
         )
     }
@@ -197,35 +257,109 @@ fun ComicDetailScreen(
                                     .padding(vertical = 2.dp)
                             )
                             Spacer(modifier = Modifier.height(8.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(onClick = {
-                                    d.series.firstOrNull()?.let { onRead(it.id, comicId) }
-                                }, modifier = Modifier.height(46.dp).weight(1f)) {
-                                    Icon(Icons.Filled.PlayArrow, null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("开始阅读")
-                                }
-                                OutlinedButton(onClick = {
-                                    if (isFavorite) {
-                                        scope.launch {
-                                            repo.unfavorite(comicId)
-                                            isFavorite = false
-                                            Toast.makeText(context, "已取消收藏", Toast.LENGTH_SHORT).show()
-                                        }
-                                    } else {
-                                        showFolderDialog = true
+                        }
+                    }
+
+                    // ── 操作区（整行铺开，不再挤在封面右侧的窄栏里）──
+                    // 收藏从「与开始阅读等宽的大按钮」缩成 46dp 的图标按钮，
+                    // 右侧新增同尺寸的下载按钮：两者同大小、同高度，主次仍然由「开始阅读」承担。
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = { d.series.firstOrNull()?.let { onRead(it.id, comicId) } },
+                            modifier = Modifier.height(46.dp).weight(1f)
+                        ) {
+                            Icon(Icons.Filled.PlayArrow, null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("开始阅读")
+                        }
+
+                        // 收藏：44dp 图标按钮（原实现占半行宽，视觉上压过正文）
+                        OutlinedButton(
+                            onClick = {
+                                if (isFavorite) {
+                                    scope.launch {
+                                        repo.unfavorite(comicId)
+                                        isFavorite = false
+                                        Toast.makeText(context, "已取消收藏", Toast.LENGTH_SHORT).show()
                                     }
-                                }, modifier = Modifier.height(46.dp).weight(1f)) {
-                                    Icon(
-                                        if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                                        null, modifier = Modifier.size(18.dp),
-                                        tint = if (isFavorite) MaterialTheme.colorScheme.error else LocalContentColor.current
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(if (isFavorite) "已收藏" else "收藏")
+                                } else {
+                                    showFolderDialog = true
                                 }
+                            },
+                            modifier = Modifier.size(width = 44.dp, height = 46.dp),
+                            contentPadding = PaddingValues(0.dp)
+                        ) {
+                            Icon(
+                                if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                                contentDescription = if (isFavorite) "取消收藏" else "收藏",
+                                modifier = Modifier.size(20.dp),
+                                tint = if (isFavorite) MaterialTheme.colorScheme.error else LocalContentColor.current
+                            )
+                        }
+
+                        // 下载：与收藏同尺寸。状态优先级：进行中 > 已完成 > 失败 > 未下载
+                        val dlRunning = dlState?.running == true || ComicDownloader.isRunning(comicId)
+                        val dlDone = !dlRunning && (dlState?.done == true || dlEntity?.status == DownloadEntity.STATUS_DONE)
+                        OutlinedButton(
+                            onClick = {
+                                when {
+                                    dlRunning -> {
+                                        ComicDownloader.cancel(comicId)
+                                        Toast.makeText(context, "已暂停下载", Toast.LENGTH_SHORT).show()
+                                    }
+                                    dlDone -> showDownloadMenu = true
+                                    else -> {
+                                        ComicDownloader.start(
+                                            context, repo, comicId,
+                                            d.info.name, d.info.cover, d.series
+                                        )
+                                        Toast.makeText(context, "开始下载本子…", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            },
+                            modifier = Modifier.size(width = 44.dp, height = 46.dp),
+                            contentPadding = PaddingValues(0.dp)
+                        ) {
+                            when {
+                                dlRunning -> CircularProgressIndicator(
+                                    progress = { dlState?.progress ?: 0f },
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+                                )
+                                dlDone -> Icon(
+                                    Icons.Filled.DownloadDone, "已下载（点击管理）",
+                                    modifier = Modifier.size(20.dp),
+                                    tint = MaterialTheme.colorScheme.tertiary
+                                )
+                                dlState?.failed == true || dlEntity?.status == DownloadEntity.STATUS_FAILED -> Icon(
+                                    Icons.Filled.Refresh, "下载失败，点击重试",
+                                    modifier = Modifier.size(20.dp),
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                                else -> Icon(
+                                    Icons.Filled.Download, "下载本子",
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
                         }
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+
+                    // 下载中：一行进度摘要（**页级**进度 + 实时网速）。
+                    // 按钮上的圆环只有形状，看不出「还剩多少」，这行补齐信息且不挤压按钮区。
+                    if (dlState?.running == true || ComicDownloader.isRunning(comicId)) {
+                        Text(
+                            text = downloadStatusText(dlState),
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
+                        )
                     }
 
                     // 作者

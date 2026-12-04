@@ -230,12 +230,13 @@ fun MainApp(prefs: PreferenceManager, repo: DataRepository) {
                 )
             }
             composable(Routes.CATEGORIES) { CategoriesScreen(repo,{f,t->nav.navigate(Routes.catFilter(f,t))},{nav.navigate(Routes.comicDetail(it))}) }
-            composable(Routes.PROFILE) { ProfileScreen(prefs,repo,{nav.navigate(Routes.FAVORITES)},{nav.navigate(Routes.TAGS_FAVORITES)},{nav.navigate(Routes.HISTORY)},{nav.navigate(Routes.TRASH)},{nav.navigate(Routes.BACKUP)},{nav.navigate(Routes.CLOUD_SYNC)},{nav.navigate(Routes.SETTINGS)},{nav.navigate(Routes.comicDetail(it))}) }
+            composable(Routes.PROFILE) { ProfileScreen(prefs,repo,{nav.navigate(Routes.FAVORITES)},{nav.navigate(Routes.TAGS_FAVORITES)},{nav.navigate(Routes.HISTORY)},{nav.navigate(Routes.TRASH)},{nav.navigate(Routes.BACKUP)},{nav.navigate(Routes.CLOUD_SYNC)},{nav.navigate(Routes.SETTINGS)},{nav.navigate(Routes.comicDetail(it))},{nav.navigate(Routes.DOWNLOADS)}) }
             composable(Routes.SEARCH, listOf(navArgument("query"){type=NavType.StringType;defaultValue=""})) { be -> SearchScreen(repo,be.arguments?.getString("query")?:"",{nav.navigate(Routes.comicDetail(it))},{nav.popBackStack()}) }
             composable(Routes.COMIC_DETAIL, listOf(navArgument("comicId"){type=NavType.StringType})) { be -> ComicDetailScreen(be.arguments?.getString("comicId")?:"",repo,{cid,aid->nav.navigate(Routes.comicReader(cid,aid))},{nav.popBackStack()},{id->nav.navigate(Routes.comicDetail(id))},{tag->nav.navigate(Routes.search(tag))}) }
             composable(Routes.COMIC_READER, listOf(navArgument("chapterId"){type=NavType.StringType},navArgument("comicId"){type=NavType.StringType})) { be -> ComicReaderScreen(be.arguments?.getString("chapterId")?:"",be.arguments?.getString("comicId")?:"",repo,{nav.popBackStack()}) }
             composable(Routes.CATEGORY_FILTER, listOf(navArgument("filter"){type=NavType.StringType},navArgument("title"){type=NavType.StringType},navArgument("mode"){type=NavType.StringType;defaultValue="filter"},navArgument("sid"){type=NavType.StringType;defaultValue=""})) { be -> CategoryFilterScreen(be.arguments?.getString("filter")?:"",be.arguments?.getString("title")?:"",be.arguments?.getString("mode")?:"filter",be.arguments?.getString("sid")?:"",repo,{nav.navigate(Routes.comicDetail(it))},{nav.popBackStack()}) }
             composable(Routes.FAVORITES) { FavoritesScreen(repo,{nav.navigate(Routes.comicDetail(it))},{nav.popBackStack()}) }
+            composable(Routes.DOWNLOADS) { DownloadsScreen(repo,{nav.navigate(Routes.comicDetail(it))},{nav.popBackStack()}) }
             composable(Routes.TAGS_FAVORITES) { TagsFavoritesScreen(repo,{nav.popBackStack()}) }
             composable(Routes.HISTORY) { HistoryScreen(repo,{nav.navigate(Routes.comicDetail(it))},{nav.popBackStack()}) }
             composable(Routes.THEME) { ThemeSettingsScreen(prefs,{nav.popBackStack()}) }

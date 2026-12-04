@@ -20,7 +20,7 @@ android {
     defaultConfig {
         applicationId = "com.baqian.jmcomic"
         minSdk = 26; targetSdk = 34
-        versionCode = 19; versionName = "1.1.8"
+        versionCode = 21; versionName = "1.2.1"
     }
     signingConfigs {
         if (hasReleaseKeystore) {
@@ -70,6 +70,8 @@ dependencies {
     implementation("androidx.room:room-ktx:2.6.1")
     ksp("androidx.room:room-compiler:2.6.1")
     implementation("androidx.datastore:datastore-preferences:1.0.0")
+    // 导出走 SAF（系统文件管理器的目录选择器），需要 DocumentFile 封装
+    implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("io.coil-kt:coil-compose:2.5.0")
     implementation("dev.chrisbanes.haze:haze:0.7.3")

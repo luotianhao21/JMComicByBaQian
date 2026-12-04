@@ -74,6 +74,38 @@ data class ComicTagEntity(
 /** 标签聚合投影（不是表）：tag → 收藏了带该标签的本子数（按 2 列倒序，见 ComicTagDao.stats） */
 data class TagCountRow(val tag: String, val cnt: Int)
 
+/**
+ * 本子离线下载记录（v6 新表）。一行 = 一本。
+ *
+ * 为什么**不**存页级进度：磁盘上「文件在不在」是唯一事实来源。
+ * 进程被杀、下载中断、用户手动删文件……任何一种情况下扫盘都能还原真实进度，
+ * 而 DB 里的计数器会各说各话。这里只存「给列表看」的聚合值与状态。
+ *
+ * status 取值见 companion 常量；下载中由 ComicDownloader 实时刷新，
+ * 完成后以磁盘实际大小回填 sizeBytes。
+ */
+@Entity(tableName = "downloads")
+data class DownloadEntity(
+    @PrimaryKey val comicId: String,
+    val name: String = "",
+    val cover: String = "",
+    val chaptersTotal: Int = 0,
+    val chaptersDone: Int = 0,
+    val totalPages: Int = 0,
+    val donePages: Int = 0,
+    val status: Int = STATUS_RUNNING,
+    val sizeBytes: Long = 0L,
+    val updatedAt: Long = 0L,
+    val error: String = ""
+) {
+    companion object {
+        const val STATUS_RUNNING = 0
+        const val STATUS_DONE = 1
+        const val STATUS_PAUSED = 2
+        const val STATUS_FAILED = 3
+    }
+}
+
 @Dao interface ComicDao {
     @Query("SELECT * FROM cached_comics ORDER BY pinOrder ASC, addTime DESC") suspend fun getAll(): List<CachedComic>
     @Query("SELECT * FROM cached_comics WHERE id=:id") suspend fun getById(id:String): CachedComic?
@@ -141,6 +173,14 @@ data class TagCountRow(val tag: String, val cnt: Int)
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insert(t: FavoriteTagEntity)
     @Query("DELETE FROM favorite_tags WHERE filterVal IN (:fvs)") suspend fun delete(fvs:List<String>)
 }
+@Dao interface DownloadDao {
+    @Query("SELECT * FROM downloads ORDER BY updatedAt DESC") suspend fun getAll(): List<DownloadEntity>
+    @Query("SELECT * FROM downloads WHERE comicId=:id") suspend fun get(id: String): DownloadEntity?
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun upsert(d: DownloadEntity)
+    @Query("UPDATE downloads SET status=:status, error=:error, updatedAt=:now WHERE comicId=:id") suspend fun setStatus(id: String, status: Int, error: String, now: Long)
+    @Query("DELETE FROM downloads WHERE comicId=:id") suspend fun delete(id: String)
+    @Query("SELECT COUNT(*) FROM downloads") suspend fun count(): Int
+}
 @Dao interface SearchHistoryDao {
     @Query("SELECT * FROM search_history ORDER BY time DESC LIMIT 50") suspend fun getRecent(): List<SearchHistory>
     @Query("SELECT * FROM search_history ORDER BY time DESC") suspend fun getAll(): List<SearchHistory>
@@ -160,12 +200,13 @@ data class TagCountRow(val tag: String, val cnt: Int)
     @Query("DELETE FROM trash WHERE id IN (:ids)") suspend fun deleteByIds(ids:List<String>)
     @Query("DELETE FROM trash") suspend fun clear()
 }
-@Database(entities=[CachedComic::class,CachedDetail::class,CachedChapter::class,FavoriteFolderEntity::class,FavoriteTagEntity::class,SearchHistory::class,CachedImage::class,WatchHistory::class,TrashItem::class,FavoriteItemEntity::class,ComicTagEntity::class],version=5,exportSchema=false)
+@Database(entities=[CachedComic::class,CachedDetail::class,CachedChapter::class,FavoriteFolderEntity::class,FavoriteTagEntity::class,SearchHistory::class,CachedImage::class,WatchHistory::class,TrashItem::class,FavoriteItemEntity::class,ComicTagEntity::class,DownloadEntity::class],version=6,exportSchema=false)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun comicDao(): ComicDao; abstract fun detailDao(): DetailDao; abstract fun chapterDao(): ChapterDao
     abstract fun folderDao(): FolderDao; abstract fun tagDao(): TagDao; abstract fun searchHistoryDao(): SearchHistoryDao
     abstract fun watchHistoryDao(): WatchHistoryDao; abstract fun trashDao(): TrashDao
     abstract fun favoriteItemDao(): FavoriteItemDao; abstract fun comicTagDao(): ComicTagDao
+    abstract fun downloadDao(): DownloadDao
 }
 
 val MIGRATION_2_3 = object : Migration(2,3) {
@@ -240,5 +281,26 @@ val MIGRATION_4_5 = object : Migration(4, 5) {
                 index++
             }
         }
+    }
+}
+
+/**
+ * v5 → v6：新增离线下载表。
+ *
+ * 只建表、不动老数据。列顺序/类型必须与 [DownloadEntity] 完全一致，
+ * 否则 Room 打开库时的 TableInfo 校验会判定 schema 不一致并直接崩。
+ * 不用 DEFAULT：实体里没有 @ColumnInfo(defaultValue)，期望 schema 就不带默认值。
+ */
+val MIGRATION_5_6 = object : Migration(5, 6) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `downloads` (" +
+                "`comicId` TEXT NOT NULL, `name` TEXT NOT NULL, `cover` TEXT NOT NULL, " +
+                "`chaptersTotal` INTEGER NOT NULL, `chaptersDone` INTEGER NOT NULL, " +
+                "`totalPages` INTEGER NOT NULL, `donePages` INTEGER NOT NULL, " +
+                "`status` INTEGER NOT NULL, `sizeBytes` INTEGER NOT NULL, " +
+                "`updatedAt` INTEGER NOT NULL, `error` TEXT NOT NULL, " +
+                "PRIMARY KEY(`comicId`))"
+        )
     }
 }

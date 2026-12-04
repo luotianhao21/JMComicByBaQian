@@ -11,7 +11,7 @@ import com.google.gson.Gson
 class DataRepository(ctx: Context) {
     private val api get() = JMComicApp.instance.api
     private val prefs = PreferenceManager(ctx)
-    val db = Room.databaseBuilder(ctx.applicationContext, AppDatabase::class.java, "jmcomic.db").addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build()
+    val db = Room.databaseBuilder(ctx.applicationContext, AppDatabase::class.java, "jmcomic.db").addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build()
     private val gson = Gson()
 
     /** 最近一次 /promote 返回的首页板块（含各板块内联漫画），供“查看更多”页直接复用，保证与首页横向预览一致。 */

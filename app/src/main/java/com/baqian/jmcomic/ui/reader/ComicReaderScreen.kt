@@ -46,6 +46,7 @@ import coil.ImageLoader
 import coil.request.ImageRequest
 import com.baqian.jmcomic.JMComicApp
 import com.baqian.jmcomic.api.ImageDescrambler
+import com.baqian.jmcomic.data.download.DownloadStore
 import com.baqian.jmcomic.data.local.CacheManager
 import com.baqian.jmcomic.data.local.PreferenceManager
 import com.baqian.jmcomic.data.model.ChapterItem
@@ -310,8 +311,11 @@ fun ComicReaderScreen(
         }
 
         // 1) 当前章：当前页 ±PRELOAD_CURRENT_RADIUS（上下各 2 页，翻页时已就绪）
+        //    已下载到本地的页不预热：本地文件读盘即可，再发一次网络请求纯属浪费流量与内存
         for (off in -PRELOAD_CURRENT_RADIUS..PRELOAD_CURRENT_RADIUS) {
             val pg = d.images.getOrNull(currentPage + off) ?: continue
+            val pgNo = pg.page.takeIf { it > 0 } ?: DownloadStore.pageNumberFromUrl(pg.image)
+            if (pgNo > 0 && DownloadStore.pageFile(context, comicId, currentChapterId, pgNo) != null) continue
             urls.add(pageUrl(currentChapterId, pg.image, d.scrambleId))
         }
 
@@ -323,7 +327,11 @@ fun ComicReaderScreen(
             preloadedChapters.add(mark)
             val rd = try { repo.getComicRead(chId) } catch (_: Exception) { null }
             if (rd == null) { preloadedChapters.remove(mark); return }  // 失败允许下次重试
-            rd.images.take(PRELOAD_EDGE_PAGES).forEach { urls.add(pageUrl(chId, it.image, rd.scrambleId)) }
+            rd.images.take(PRELOAD_EDGE_PAGES).forEach { img ->
+                val pgNo = img.page.takeIf { it > 0 } ?: DownloadStore.pageNumberFromUrl(img.image)
+                if (pgNo > 0 && DownloadStore.pageFile(context, comicId, chId, pgNo) != null) return@forEach
+                urls.add(pageUrl(chId, img.image, rd.scrambleId))
+            }
         }
         if (currentPage <= 1 && hasPrev) warmNeighbor(prevChapterId)
         if (currentPage >= d.totalPages - 2 && hasNext) warmNeighbor(nextChapterId)
@@ -417,6 +425,14 @@ fun ComicReaderScreen(
                         .readerZoom(zoomEnabled, listState, zoomCenterDrift)  // 整条图片链作为一个整体缩放/平移
                 ) {
                     itemsIndexed(data.images, key = { i, _ -> "img_${i}_v${descrambleVersion}" }) { index, pageImage ->
+                        // 离线优先：下载过的页直接从 filesDir 里的成品图读，不联网、不再解密。
+                        // key 里带页码，切章后不会命中上一章的本地文件。
+                        val pageNo = pageImage.page.takeIf { it > 0 }
+                            ?: DownloadStore.pageNumberFromUrl(pageImage.image).takeIf { it > 0 }
+                            ?: (index + 1)
+                        val localPage = remember(comicId, currentChapterId, pageNo) {
+                            DownloadStore.pageFile(context, comicId, currentChapterId, pageNo)
+                        }
                         // 单页失败只影响这一页：换线路自动重试 2 次，仍失败则该页显示「点击重试」
                         ReaderPageImage(
                             pageIndex = index,
@@ -424,7 +440,8 @@ fun ComicReaderScreen(
                             scrambleId = data.scrambleId,
                             needsDescramble = needsDescramble,
                             descrambleVersion = descrambleVersion,
-                            imageLoader = descrambleLoader
+                            imageLoader = descrambleLoader,
+                            localFile = localPage
                         )
                     }
                     item { Spacer(modifier = Modifier.height(60.dp)) }
@@ -885,10 +902,15 @@ private fun ReaderPageImage(
     scrambleId: Long,
     needsDescramble: Boolean,
     descrambleVersion: Int,
-    imageLoader: ImageLoader
+    imageLoader: ImageLoader,
+    localFile: java.io.File? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    // 本地已下载的成品图：直接交给 Coil 解码，省掉网络往返 + 全尺寸解密切片，这是「下载后更快」的本体
+    val fromDisk = localFile != null
+    // 本地文件坏掉（截断/格式异常）时自动退回联网，只在本页生效，不回写文件、不重试本地
+    var diskFailed by remember(baseUrl) { mutableStateOf(false) }
     var failCount by remember(baseUrl) { mutableIntStateOf(0) }        // 连续失败次数
     var host by remember(baseUrl) { mutableStateOf<String?>(null) }     // 换线后的图片线路（null = 原始线路）
     var nonce by remember(baseUrl) { mutableIntStateOf(0) }             // 请求 nonce，递增即强制 Coil 重新请求
@@ -927,15 +949,19 @@ private fun ReaderPageImage(
 
     SubcomposeAsyncImage(
         model = ImageRequest.Builder(context)
-            .data(url)
+            // 本地成品图：File 模型由 Coil 直接读盘解码（按内容嗅探格式，不依赖扩展名）
+            .data(if (fromDisk && !diskFailed) localFile else url)
             .crossfade(true)
             .build(),
         imageLoader = imageLoader,
         contentDescription = "第${pageIndex + 1}页",
         modifier = Modifier.fillMaxWidth(),
         contentScale = ContentScale.FillWidth,
+        // 本地文件读失败不进重试计数，直接切回网络（否则会卡在一个坏文件上）
         onSuccess = { failCount = 0; givenUp = false },
-        onError = { failCount++ },
+        onError = {
+            if (fromDisk && !diskFailed) diskFailed = true else failCount++
+        },
         loading = {
             ReaderPlaceholderBlock(
                 pageIndex = pageIndex,

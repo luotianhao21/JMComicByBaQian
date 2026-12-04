@@ -14,6 +14,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.baqian.jmcomic.data.download.ComicDownloader
 import com.baqian.jmcomic.data.local.PreferenceManager
 import com.baqian.jmcomic.data.repository.DataRepository
 import com.baqian.jmcomic.ui.components.*
@@ -31,16 +32,22 @@ fun ProfileScreen(
     onBackup: () -> Unit,
     onCloudSync: () -> Unit,
     onSettings: () -> Unit,
-    onComicClick: (String) -> Unit
+    onComicClick: (String) -> Unit,
+    onDownloads: () -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     val cloudLoggedIn by prefs.cloudLoggedIn.collectAsState(initial = false)
     val cloudUser by prefs.cloudUser.collectAsState(initial = "")
     val cloudEmail by prefs.cloudEmail.collectAsState(initial = "")
     var favCount by remember { mutableIntStateOf(0) }
+    var dlCount by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(Unit) {
+    // 下载完成/删除后回到本页要看到最新数量：用下载状态做 key，重进页面也会重读
+    val liveDownloads by ComicDownloader.states.collectAsState()
+
+    LaunchedEffect(liveDownloads) {
         try { favCount = repo.db.comicDao().getFavCount() } catch (_: Exception) {}
+        try { dlCount = repo.db.downloadDao().count() } catch (_: Exception) {}
     }
 
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
@@ -95,6 +102,7 @@ fun ProfileScreen(
             }
 
             ProfileMenuItem(Icons.Filled.Favorite, "我的收藏", badge = "$favCount") { onFavorites() }
+            ProfileMenuItem(Icons.Filled.Download, "我的下载", badge = if (dlCount > 0) "$dlCount" else "") { onDownloads() }
             ProfileMenuItem(Icons.Filled.Label, "标签收藏") { onTagsFav() }
             ProfileMenuItem(Icons.Filled.History, "观看历史") { onHistory() }
             ProfileMenuItem(Icons.Filled.Delete, "回收站") { onTrash() }
