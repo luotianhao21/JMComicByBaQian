@@ -65,12 +65,16 @@ object ComicDownloader {
     /** 准备阶段：并发取章节元数据（纯 JSON，给 4 条够用） */
     private const val PREPARE_CONCURRENCY = 4
 
-    /** 网络并发范围 */
-    private const val MIN_NET_CONCURRENCY = 3
-    private const val INITIAL_NET_CONCURRENCY = 4
-    private const val MAX_NET_CONCURRENCY = 10
+    /** 网络并发范围：上限给到 16，刚开始就 6 条，避免前几批还在慢慢爬 */
+    private const val MIN_NET_CONCURRENCY = 4
+    private const val INITIAL_NET_CONCURRENCY = 6
+    private const val MAX_NET_CONCURRENCY = 16
 
-    /** 还原并发：内存敏感，固定值，不跟随网络放大 */
+    /** 预连接：每个批次前最多提前建几条连接；同一时刻只准 2 条在建，别和真下载抢带宽 */
+    private const val PREWARM_MAX = 8
+    private const val PREWARM_PARALLEL = 2
+
+    /** 还原并发：内存敏感，固定值，不跟随网络放大（一页解码 ≈ 25MB 位图） */
     private const val DESCRAMBLE_CONCURRENCY = 2
 
     /** 单页最多抓几次（换线路由 ImageRetryInterceptor 负责，这里只做有限重试） */
@@ -130,6 +134,17 @@ object ComicDownloader {
             .build()
     }
 
+    /**
+     * 预连接专用客户端：**共享 [client] 的连接池**，但清空拦截器。
+     *
+     * 为什么单独建一个：HEAD 预连接不是业务请求——它不该触发 ImageRetryInterceptor 的
+     * 「非 2xx 就换图片线路」（很多 CDN 对 HEAD 直接回 405，那会把线路池搅乱，反而让正在下的页换线）。
+     * `newBuilder()` 复用同一个 ConnectionPool，所以这里建立的 TCP+TLS 连接，后续真实 GET 能直接复用。
+     */
+    private val prewarmClient: OkHttpClient by lazy {
+        client.newBuilder().apply { interceptors().clear() }.build()
+    }
+
     fun isRunning(comicId: String): Boolean = jobs[comicId]?.isActive == true
 
     fun stateOf(comicId: String): State? = _states.value[comicId]
@@ -157,6 +172,43 @@ object ComicDownloader {
             else -> current - 1
         }
         return next.coerceIn(MIN_NET_CONCURRENCY, MAX_NET_CONCURRENCY)
+    }
+
+    /**
+     * 预连接选点规则（抽成纯函数便于单测）。
+     *
+     * 目的：在还不需要某页时就把 **TCP + TLS 握好**，等真轮到它时省掉 1~2 个 RTT，
+     * 也不用等 OkHttp 临时建连（一批 16 条同时在建，握手本身就会互相排队）。
+     *
+     * 选点：
+     *  1. 先按主机去重——不同线路各握一条，换线时也不会先卡在握手；
+     *  2. 跳过已经预热过的地址（同一地址只握一次）；
+     *  3. 不足 limit 时允许同主机再补（HTTP/1.1 下一条连接只能跑一个请求，并发就需要多条）。
+     */
+    internal object Prewarm {
+        fun hostOf(url: String): String? = runCatching { java.net.URI(url).host }.getOrNull()
+
+        fun pick(urls: List<String>, warmed: Set<String>, limit: Int): List<String> {
+            if (limit <= 0) return emptyList()
+            val out = ArrayList<String>(limit)
+            val seenHost = HashSet<String>()
+            for (u in urls) {
+                if (out.size >= limit) break
+                if (u in warmed) continue
+                val host = hostOf(u) ?: continue
+                if (!seenHost.add(host)) continue
+                out += u
+            }
+            if (out.size < limit) {
+                for (u in urls) {
+                    if (out.size >= limit) break
+                    if (u in warmed || u in out) continue
+                    if (hostOf(u) == null) continue
+                    out += u
+                }
+            }
+            return out
+        }
     }
 
     fun start(
@@ -363,7 +415,7 @@ object ComicDownloader {
             preparing = false
             flush(force = true)
 
-            // ── 阶段 2：按页下载，并发自适应 ──
+            // ── 阶段 2：按页下载，并发自适应 + 提前建连 ──
             // 规则：每批结束后看「本批吞吐 vs 历史最好吞吐」——
             // 还能追平最好值就 +1（往上试），明显变差就 -1（退回来），出现失败直接 -2。
             // 用「最好值」而不是「上一批」做基准，避免一次抖动把并发压下去。
@@ -371,6 +423,36 @@ object ComicDownloader {
             var concurrency = INITIAL_NET_CONCURRENCY
             var cursor = 0
             var bestSpeed = 0.0
+
+            // 预连接：只握手不下图。fire-and-forget，绝不阻塞下载主循环
+            val warmGate = Semaphore(PREWARM_PARALLEL)
+            val warmLock = Mutex()
+            val warmed = HashSet<String>()
+
+            suspend fun prewarm(limit: Int) {
+                if (limit <= 0 || cursor >= tasks.size) return
+                val scanEnd = (cursor + 64).coerceAtMost(tasks.size)
+                val candidates = tasks.subList(cursor, scanEnd).map { it.imageUrl }
+                val targets = warmLock.withLock {
+                    val picked = Prewarm.pick(candidates, warmed, limit.coerceAtMost(PREWARM_MAX))
+                    warmed.addAll(picked)
+                    if (warmed.size > 5000) warmed.clear()   // 长本子：别让集合无限涨
+                    picked
+                }
+                for (u in targets) {
+                    heartbeatScope.launch {
+                        warmGate.withPermit {
+                            runCatching {
+                                prewarmClient.newCall(Request.Builder().url(u).head().build()).execute().use { it.close() }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 开跑前先握一批：第一批 16 条同时建连会互相排队，提前握手能省掉这段
+            prewarm(concurrency)
+
             while (cursor < tasks.size) {
                 currentCoroutineContext().ensureActive()
                 val end = (cursor + concurrency).coerceAtMost(tasks.size)
@@ -404,6 +486,9 @@ object ComicDownloader {
 
                 if (instSpeed > bestSpeed) bestSpeed = instSpeed
                 concurrency = nextConcurrency(concurrency, failCount, instSpeed, bestSpeed)
+                // 每批补一次预连接：按当前并发量把下一批要用的连接先建好，
+                // 这样下一批起跑时省掉 TCP/TLS 握手，不用 16 条同时在建连里排队
+                prewarm(concurrency)
                 flush()
             }
 

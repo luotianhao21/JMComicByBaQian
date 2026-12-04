@@ -109,24 +109,59 @@ class DownloadStoreTest {
         // 吞吐追平最好值 → 继续加
         assertEquals(6, ComicDownloader.nextConcurrency(5, 0, 1000.0, 1000.0))
         // 还没测到吞吐（首批）→ 也加，别一上来就保守
-        assertEquals(5, ComicDownloader.nextConcurrency(4, 0, 0.0, 0.0))
+        assertEquals(7, ComicDownloader.nextConcurrency(6, 0, 0.0, 0.0))
     }
 
     @Test
     fun concurrency_backs_off_when_throughput_drops() {
         // 只有最好值的一半 → 退一步，避免把带宽/线路打爆
-        assertEquals(4, ComicDownloader.nextConcurrency(5, 0, 500.0, 1000.0))
+        assertEquals(5, ComicDownloader.nextConcurrency(6, 0, 500.0, 1000.0))
     }
 
     @Test
     fun concurrency_drops_hard_on_failure_and_is_clamped() {
-        assertEquals(3, ComicDownloader.nextConcurrency(5, 1, 1000.0, 1000.0))
-        // 下限：再失败也不低于 MIN_NET_CONCURRENCY
-        assertEquals(3, ComicDownloader.nextConcurrency(3, 3, 0.0, 0.0))
+        assertEquals(4, ComicDownloader.nextConcurrency(6, 1, 1000.0, 1000.0))
+        // 下限：再失败也不低于 MIN_NET_CONCURRENCY（现在是 4）
+        assertEquals(4, ComicDownloader.nextConcurrency(4, 3, 0.0, 0.0))
     }
 
     @Test
-    fun concurrency_is_capped() {
-        assertEquals(10, ComicDownloader.nextConcurrency(10, 0, 9999.0, 1000.0))
+    fun concurrency_is_capped_at_sixteen() {
+        assertEquals(16, ComicDownloader.nextConcurrency(16, 0, 9999.0, 1000.0))
+        // 15 还能再 +1 到 16，不会越界
+        assertEquals(16, ComicDownloader.nextConcurrency(15, 0, 2000.0, 1000.0))
+    }
+
+    // ─────────── 预连接选点 ───────────
+
+    @Test
+    fun prewarm_prefers_distinct_hosts_then_refills() {
+        val urls = listOf(
+            "https://a.example.com/media/photos/1/00001.webp",
+            "https://a.example.com/media/photos/1/00002.webp",
+            "https://b.example.com/media/photos/1/00003.webp",
+            "https://c.example.com/media/photos/1/00004.webp"
+        )
+        // 先各主机一条，再看还剩几个名额
+        assertEquals(
+            listOf(urls[0], urls[2], urls[3]),
+            ComicDownloader.Prewarm.pick(urls, emptySet(), 3)
+        )
+        // 名额比主机数多：允许同主机再补（HTTP/1.1 并发需要多条连接）
+        assertEquals(
+            listOf(urls[0], urls[2], urls[3], urls[1]),
+            ComicDownloader.Prewarm.pick(urls, emptySet(), 4)
+        )
+    }
+
+    @Test
+    fun prewarm_skips_already_warmed_and_bad_urls() {
+        val a = "https://a.example.com/1.webp"
+        val b = "https://b.example.com/2.webp"
+        assertEquals(listOf(b), ComicDownloader.Prewarm.pick(listOf(a, b), setOf(a), 5))
+        // 非法地址直接跳过，不能把空主机塞进连接池
+        assertEquals(emptyList<String>(), ComicDownloader.Prewarm.pick(listOf("not a url"), emptySet(), 5))
+        // limit <= 0 不做任何事
+        assertEquals(emptyList<String>(), ComicDownloader.Prewarm.pick(listOf(a), emptySet(), 0))
     }
 }

@@ -1,4 +1,4 @@
-import java.util.Properties
+﻿import java.util.Properties
 
 plugins {
     id("com.android.application")
@@ -20,7 +20,7 @@ android {
     defaultConfig {
         applicationId = "com.baqian.jmcomic"
         minSdk = 26; targetSdk = 34
-        versionCode = 21; versionName = "1.2.1"
+        versionCode = 22; versionName = "1.2.2"
     }
     signingConfigs {
         if (hasReleaseKeystore) {
