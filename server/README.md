@@ -301,3 +301,26 @@ python3 -m pytest -q          # 117 passed / 2 skipped，全程离线（monkeypa
 5. **`/jm/jm/*` 仍公开**：`/jm/` 任何人都能当 JM 代理用（鉴权只覆盖 `/jm/api/*` 四个写接口，因为 App 浏览必须免密钥）。要限制就加 nginx `allow/deny` 或 `limit_req`。
 6. **gunicorn 2 worker × 4 thread**：SQLite 是 WAL，写有全局锁；worker 再多意义不大。
 7. **磁盘淘汰看的是整个文件系统的水位**，与 `data_dir` 所在分区一致时最准。
+
+## 加密（v1.2.4 起）
+
+三层，密钥都由 `crypto.secret` 派生（`install.sh` 首次安装随机生成 32 字节 hex；
+为空会退回用 `jm.secret` 派生并打告警 —— 那只是"防路人"级别）。
+
+| 层 | 做的事 | 相关配置 |
+|---|---|---|
+| 落盘 | 图片写盘前 AES-256-GCM，文件以 `JME1` 开头，读取时解密；历史明文按魔数兼容 | `disk.encrypt` |
+| 索引 | `images.path` / `covers.rel` / `comics.cover_path` 确定性加密（`enc1:` 前缀），等值查询照旧 | 自动 |
+| URL | `/jm/img/<token>.<ext>`，token 内是 `{"p":路径,"e":过期}`，路径不可见/防篡改/可过期 | `server.img_token`、`crypto.token_ttl` |
+
+`server.img_token` 三档：
+
+- `optional`（默认）：token 与明文路径都接受 → 旧 App 不会因为升级服务端而挂
+- `required`：只认 token，明文一律 400。App v1.2.4+ 全部走 token 后再切
+- `off`：老行为
+
+App 侧不再自己加密，而是 `POST /jm/api/imgtok` 让服务端签发一批 token
+（`{"paths":["media/photos/…"]}` → `{"tokens":{path:token},"mode":"optional","ttl":604800}`）。
+密钥只存在服务端，App 拿不到能签任意路径的钥匙。
+
+注意：`public_base` 必须与 App 实际访问的地址一致，否则服务端改写/签发的图片地址会指向别处。

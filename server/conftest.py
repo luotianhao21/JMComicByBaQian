@@ -9,6 +9,16 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
+# server 的运行目标是 Linux（sync.py 用 fcntl 做单实例锁）。开发机是 Windows 时
+# 打一个最小替身，否则一 import sync 就 ModuleNotFoundError，整组用例都跑不起来。
+# 只影响本机跑测试；真实部署在 Linux 上走的是标准库。
+if os.name == "nt" and "fcntl" not in sys.modules:
+    import types
+    sys.modules["fcntl"] = types.SimpleNamespace(
+        LOCK_EX=2, LOCK_SH=1, LOCK_NB=4, LOCK_UN=8,
+        flock=lambda fd, op: None,
+    )
+
 import jmapi  # noqa: E402
 import imgsvc  # noqa: E402
 import settings as settings_mod  # noqa: E402
@@ -20,7 +30,7 @@ import store as store_mod  # noqa: E402
 # ---------------------------------------------------------------------------
 def build_settings(tmp_path, **over):
     raw = {
-        "server": {"public_base": "http://test.example"},
+        "server": {"public_base": "http://test.example", "img_token": "off"},
         "paths": {"data_dir": str(tmp_path / "data"),
                   "log_dir": str(tmp_path / "logs")},
         "jm": {"username": "", "password": "",

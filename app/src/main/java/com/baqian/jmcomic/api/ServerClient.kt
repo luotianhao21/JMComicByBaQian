@@ -132,6 +132,37 @@ internal class ServerClient(
     }
 
     /**
+     * 调 `/jm/api/{name}`（写接口，不是 `/jm/jm/{endpoint}`）。
+     *
+     * 用于取图片 token（imgtok）这类"跟官方 API 无关、只跟自建服务端有关"的动作。
+     * 服务端配了 `server.api_key` 时，headerProvider 会带上 `X-JM-Key`。
+     */
+    suspend fun postApiAction(name: String, data: Map<String, Any?>): ProxyResult =
+        withContext(Dispatchers.IO) {
+            if (base.isEmpty()) return@withContext ProxyResult.Down
+            val url = UrlRules.apiActionUrl(base, name).toHttpUrlOrNull()
+                ?: return@withContext ProxyResult.Down
+            val b = Request.Builder().url(url).header("Accept", "application/json")
+            headerProvider().forEach { (k, v) -> if (v.isNotEmpty()) b.header(k, v) }
+            b.post(Gson().toJson(data).toRequestBody(JSON))
+            try {
+                client.newCall(b.build()).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        // 404/405 = 老服务端没这个端点（不计降级），5xx 才算它挂了
+                        val down = resp.code >= 500 || resp.code == 429 || resp.code == 408
+                        return@use if (down) ProxyResult.Down else ProxyResult.Rejected
+                    }
+                    val body = resp.body?.string()
+                    if (body.isNullOrBlank()) return@use ProxyResult.Down
+                    ProxyResult.Ok(body.trim())
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "api/$name 异常: ${e.javaClass.simpleName}: ${e.message}")
+                ProxyResult.Down
+            }
+        }
+
+    /**
      * 把服务端响应还原成「负载 JSON 文本」。
      * 兼容三种形态：
      *  1) 直接就是负载（明文 JSON）—— 正常情况；

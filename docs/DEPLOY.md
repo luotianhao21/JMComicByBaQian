@@ -126,3 +126,10 @@ HOST=root@<ip> ./scripts/deploy_server.sh
 | 图片 404 | 看 `/srv/jmcomic/logs/error.log`；确认 `img_hosts` 里至少有一条可用 |
 | 同步一直 `need_login` | 该本子需要登录：在 `config.json` 填 JM 账号，或在 App 里登录后自动推 token |
 | 磁盘涨满 | 调小 `sync.latest_pages` / 调低 `disk.water_pct`，或扩大磁盘 |
+
+## 加密相关（server-cdn）
+
+- crypto.secret：install.sh 首次安装随机生成；更换会让已发出的图片 token 立刻失效（App 重新签一批即可）。
+- server.img_token：optional（默认，新旧客户端都可用）/ equired（只认 token）/ off。
+- disk.encrypt：默认 	rue；关掉仅供排障，关掉后新图明文落盘。
+- 验证：curl -s http://127.0.0.1:8091/jm/health | python3 -m json.tool 里看 img_token / disk_encrypt / crypto.backend。

@@ -303,11 +303,13 @@ fun ComicReaderScreen(
         val urls = LinkedHashSet<String>()
 
         // 页地址组装：是否需要还原取决于「章节 id >= scramble_id」（与原实现一致）
-        fun pageUrl(chId: String, img: String, scrambleId: Long): String {
+        // ch/pg 是给 DescrambleInterceptor 用的：服务端开了图片加密后，地址里那段
+        // /media/photos/{章节}/{页码}.webp 已经被封进 token，拦截器只能从这里拿到还原参数。
+        fun pageUrl(chId: String, img: String, scrambleId: Long, pageNo: Int): String {
             val cid = chId.substringBefore('.').toLongOrNull() ?: 0L
             if (scrambleId <= 0 || cid < scrambleId) return img
             val sep = if (img.contains("?")) "&" else "?"
-            return "${img}${sep}scramble=$scrambleId&dv=$descrambleVersion"
+            return "${img}${sep}scramble=$scrambleId&dv=$descrambleVersion&ch=$cid&pg=$pageNo"
         }
 
         // 1) 当前章：当前页 ±PRELOAD_CURRENT_RADIUS（上下各 2 页，翻页时已就绪）
@@ -316,7 +318,7 @@ fun ComicReaderScreen(
             val pg = d.images.getOrNull(currentPage + off) ?: continue
             val pgNo = pg.page.takeIf { it > 0 } ?: DownloadStore.pageNumberFromUrl(pg.image)
             if (pgNo > 0 && DownloadStore.pageFile(context, comicId, currentChapterId, pgNo) != null) continue
-            urls.add(pageUrl(currentChapterId, pg.image, d.scrambleId))
+            urls.add(pageUrl(currentChapterId, pg.image, d.scrambleId, pgNo))
         }
 
         // 2) 相邻章：只在接近章边界时，只预热「前 PRELOAD_EDGE_PAGES 页」（够盖住切章后的第一屏）
@@ -330,7 +332,7 @@ fun ComicReaderScreen(
             rd.images.take(PRELOAD_EDGE_PAGES).forEach { img ->
                 val pgNo = img.page.takeIf { it > 0 } ?: DownloadStore.pageNumberFromUrl(img.image)
                 if (pgNo > 0 && DownloadStore.pageFile(context, comicId, chId, pgNo) != null) return@forEach
-                urls.add(pageUrl(chId, img.image, rd.scrambleId))
+                urls.add(pageUrl(chId, img.image, rd.scrambleId, pgNo))
             }
         }
         if (currentPage <= 1 && hasPrev) warmNeighbor(prevChapterId)
@@ -437,6 +439,8 @@ fun ComicReaderScreen(
                         ReaderPageImage(
                             pageIndex = index,
                             baseUrl = pageImage.image,
+                            chapterId = currentChapterId.substringBefore('.').toLongOrNull() ?: 0L,
+                            pageNumber = pageNo,
                             scrambleId = data.scrambleId,
                             needsDescramble = needsDescramble,
                             descrambleVersion = descrambleVersion,
@@ -899,6 +903,8 @@ private fun ReaderPageRetry(pageIndex: Int, onRetry: () -> Unit) {
 private fun ReaderPageImage(
     pageIndex: Int,
     baseUrl: String,
+    chapterId: Long,
+    pageNumber: Int,
     scrambleId: Long,
     needsDescramble: Boolean,
     descrambleVersion: Int,
@@ -942,7 +948,7 @@ private fun ReaderPageImage(
         var u = if (host.isNullOrEmpty()) baseUrl else swapImageHost(baseUrl, host!!)
         if (needsDescramble) {
             val sep = if (u.contains("?")) "&" else "?"
-            u = "${u}${sep}scramble=$scrambleId&dv=$descrambleVersion"
+            u = "${u}${sep}scramble=$scrambleId&dv=$descrambleVersion&ch=$chapterId&pg=$pageNumber"
         }
         appendNonce(u, nonce)
     }

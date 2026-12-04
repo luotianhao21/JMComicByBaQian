@@ -92,6 +92,29 @@ else
   warn "记得改 ${CFG} 里的 public_base / jm.username / jm.password"
 fi
 
+# 6-1. 加密密钥：为空就现生成一个（磁盘加密 + 图片 token 都用它派生）
+# 不生成的话会退回用 jm.secret 派生（公开常量），只能是"防路人"级别。
+if "${VENV}/bin/python" - "${CFG}" <<'PY'
+import json, secrets, sys
+path = sys.argv[1]
+with open(path, encoding="utf-8") as f:
+    cfg = json.load(f)
+sec = ((cfg.get("crypto") or {}).get("secret") or "").strip()
+if sec:
+    print("crypto.secret 已存在，保持不变")
+    raise SystemExit(0)
+cfg.setdefault("crypto", {})["secret"] = secrets.token_hex(32)
+with open(path, "w", encoding="utf-8") as f:
+    json.dump(cfg, f, indent=2, ensure_ascii=False)
+    f.write("\n")
+print("crypto.secret 已生成（32 字节随机 hex）")
+PY
+then
+  say "加密密钥就绪"
+else
+  warn "crypto.secret 生成失败；服务会退回用 jm.secret 派生密钥（安全性下降）"
+fi
+
 # --- 6. 权限 ---------------------------------------------------------------
 chown -R "${RUN_USER}:${RUN_USER}" "${DEST}/data" "${DEST}/logs" "${DEST}/server_cdn" 2>/dev/null || true
 chown "${RUN_USER}:${RUN_USER}" "${CFG}" 2>/dev/null || true

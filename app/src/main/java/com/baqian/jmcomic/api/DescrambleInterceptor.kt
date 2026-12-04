@@ -32,26 +32,29 @@ class DescrambleInterceptor : Interceptor {
         val body = response.body ?: return response
         val bytes = body.bytes()
 
-        // 从 URL 提取 chapter_id 和 page_number
+        // 章节号/页码优先从显式参数取（ch/pg）：服务端加密图片地址后，URL 里已经没有
+        // /media/photos/{id}/{page}.webp 这段明文路径，只靠正则提取不到；
+        // 老地址（明文路径）仍然走正则兜底。
+        val chapterIdParam = request.url.queryParameter("ch")?.toLongOrNull()
+        val pageParam = request.url.queryParameter("pg")?.toIntOrNull()
+
         val regex = Regex("/media/photos/(\\d+)/(\\d+)\\.\\w+")
         val match = regex.find(cleanUrl.toString())
 
-        if (match != null) {
-            val chapterId = match.groupValues[1].toLongOrNull()
-            val pageNum = match.groupValues[2].toIntOrNull()
+        val chapterId = chapterIdParam ?: match?.groupValues?.get(1)?.toLongOrNull()
+        val pageNum = pageParam ?: match?.groupValues?.get(2)?.toIntOrNull()
 
-            if (chapterId != null && pageNum != null) {
-                val descrambled = ImageDescrambler.descramble(bytes, chapterId = chapterId, pageNumber = pageNum)
-                if (descrambled != null) {
-                    return response.newBuilder()
-                        .body(okhttp3.ResponseBody.create(body.contentType(), descrambled))
-                        .build()
-                } else {
-                    Log.w("Descramble", "FAIL descramble returned null ch=$chapterId pg=$pageNum")
-                }
+        if (chapterId != null && pageNum != null) {
+            val descrambled = ImageDescrambler.descramble(bytes, chapterId = chapterId, pageNumber = pageNum)
+            if (descrambled != null) {
+                return response.newBuilder()
+                    .body(okhttp3.ResponseBody.create(body.contentType(), descrambled))
+                    .build()
+            } else {
+                Log.w("Descramble", "FAIL descramble returned null ch=$chapterId pg=$pageNum")
             }
         } else {
-            Log.w("Descramble", "URL regex no match: $cleanUrl")
+            Log.w("Descramble", "无法确定章节/页码（ch/pg 未带，正则也没命中）: $cleanUrl")
         }
 
         return response.newBuilder()

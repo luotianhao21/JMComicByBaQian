@@ -227,6 +227,82 @@ class Store(object):
             c = self.conn()
             c.executescript(SCHEMA)
             c.commit()
+            self._migrate_encrypt_index(c)
+
+    # -- 索引加密 --------------------------------------------------------
+    #
+    # 库里存的是图片相对路径（images.path / covers.rel / comics.cover_path），
+    # 属于"本地保存的图片信息"，全部用确定性 GCM 密封（见 crypto.seal_index）：
+    # 同一路径 → 同一密文，所以等值查询与 ON CONFLICT 照旧可用，但库里看不到明文。
+    # 历史明文行由 _migrate_encrypt_index 一次性改写；读侧 _open() 对明文也兼容。
+    @property
+    def crypto(self):
+        c = getattr(self, "_crypto", None)
+        if c is None:
+            c = self.settings.crypto()
+            self._crypto = c
+        return c
+
+    def _seal(self, value):
+        return self.crypto.seal_index(value)
+
+    def _open(self, value):
+        if value is None:
+            return None
+        try:
+            return self.crypto.open_index(value)
+        except Exception:
+            return value   # 解不开就按原值用，别让过期/淘汰流程崩在一条坏记录上
+
+    def _open_fields(self, row, *fields):
+        if not row:
+            return row
+        for f in fields:
+            if f in row and row[f] is not None:
+                row[f] = self._open(row[f])
+        return row
+
+    def _migrate_encrypt_index(self, c):
+        """把历史明文路径改写为密文。幂等：kv 里打 idx_enc_v1 标记。"""
+        try:
+            done = c.execute("SELECT v FROM kv WHERE k='idx_enc_v1'").fetchone()
+        except Exception:
+            done = None
+        if done and done[0] == "1":
+            return
+        changed = 0
+        for iid, path in c.execute(
+                "SELECT id, path FROM images WHERE path IS NOT NULL").fetchall():
+            sealed = self.crypto.seal_index(path)
+            if sealed != path:
+                c.execute("UPDATE images SET path=? WHERE id=?", (sealed, iid))
+                changed += 1
+        for (rel,) in c.execute("SELECT rel FROM covers").fetchall():
+            sealed = self.crypto.seal_index(rel)
+            if sealed != rel:
+                c.execute("UPDATE covers SET rel=? WHERE rel=?", (sealed, rel))
+                changed += 1
+        for cid, cp in c.execute(
+                "SELECT id, cover_path FROM comics WHERE cover_path IS NOT NULL").fetchall():
+            sealed = self.crypto.seal_index(cp)
+            if sealed != cp:
+                c.execute("UPDATE comics SET cover_path=? WHERE id=?", (sealed, cid))
+                changed += 1
+        c.execute("INSERT INTO kv(k,v) VALUES('idx_enc_v1','1') "
+                  "ON CONFLICT(k) DO UPDATE SET v='1'")
+        c.commit()
+        if changed:
+            # UPDATE 不会擦掉旧的页：明文路径还躺在空闲块/WAL 里。
+            # VACUUM 重建整库 + checkpoint(TRUNCATE) 清空 WAL，磁盘上才真的没有明文。
+            prev = c.isolation_level
+            try:
+                c.isolation_level = None
+                c.execute("VACUUM")
+                c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            finally:
+                c.isolation_level = prev
+            c.commit()
+        return changed
 
     # -- 查询helper ------------------------------------------------------
     def query(self, sql, args=()):
@@ -318,7 +394,8 @@ class Store(object):
         return row["id"]
 
     def get_comic(self, cid):
-        return self.query_one("SELECT * FROM comics WHERE id=?", (str(cid),))
+        row = self.query_one("SELECT * FROM comics WHERE id=?", (str(cid),))
+        return self._open_fields(row, "cover_path")
 
     def set_comic_state(self, cid, state, last_sync_at=None):
         if last_sync_at is None:
@@ -329,21 +406,27 @@ class Store(object):
 
     def set_cover(self, cid, rel, nbytes):
         self.execute("UPDATE comics SET cover_path=?, cover_bytes=? WHERE id=?",
-                     (rel, int(nbytes), str(cid)))
+                     (self._seal(rel), int(nbytes), str(cid)))
 
     def set_favorite(self, cid, is_favorite, fav_rank=0):
         self.execute("UPDATE comics SET is_favorite=?, fav_rank=? WHERE id=?",
                      (int(is_favorite), int(fav_rank), str(cid)))
 
     def favorite_comics(self):
-        return self.query(
+        rows = self.query(
             "SELECT * FROM comics WHERE is_favorite=1 ORDER BY fav_rank ASC, id ASC")
+        for r in rows:
+            self._open_fields(r, "cover_path")
+        return rows
 
     def recent_comics(self, days=3):
         cutoff = int(time.time()) - int(days * 86400)
-        return self.query(
+        rows = self.query(
             "SELECT * FROM comics WHERE COALESCE(update_at,0)>=? ORDER BY update_at DESC",
             (cutoff,))
+        for r in rows:
+            self._open_fields(r, "cover_path")
+        return rows
 
     # -- chapters --------------------------------------------------------
     def upsert_chapter(self, chapter_id, comic_id, name=None, sort=0, total_pages=None):
@@ -385,7 +468,7 @@ class Store(object):
                  state=excluded.state,
                  expirable=MIN(images.expirable, excluded.expirable),
                  last_access=excluded.last_access""",
-            (iid, str(comic_id), str(chapter_id), int(page), rel, int(nbytes),
+            (iid, str(comic_id), str(chapter_id), int(page), self._seal(rel), int(nbytes),
              state, now if state == "ok" else None, now, int(expirable)),
         )
         return iid
@@ -402,8 +485,9 @@ class Store(object):
         )
 
     def get_image(self, chapter_id, page):
-        return self.query_one("SELECT * FROM images WHERE id=?",
-                              (self.image_id(chapter_id, page),))
+        row = self.query_one("SELECT * FROM images WHERE id=?",
+                             (self.image_id(chapter_id, page),))
+        return self._open_fields(row, "path")
 
     def touch_image(self, chapter_id, page):
         self.execute("UPDATE images SET last_access=? WHERE id=?",
@@ -411,7 +495,7 @@ class Store(object):
 
     def touch_image_by_rel(self, rel):
         self.execute("UPDATE images SET last_access=? WHERE path=?",
-                     (int(time.time()), rel))
+                     (int(time.time()), self._seal(rel)))
 
     def existing_pages(self, chapter_id):
         rows = self.query(
@@ -431,20 +515,22 @@ class Store(object):
                  fetched_at=excluded.fetched_at,
                  last_access=excluded.last_access,
                  expirable=MIN(covers.expirable, excluded.expirable)""",
-            (rel, str(comic_id) if comic_id else None, int(nbytes), state, now, now,
+            (self._seal(rel), str(comic_id) if comic_id else None, int(nbytes), state, now, now,
              int(expirable)),
         )
 
     def touch_cover(self, rel):
-        self.execute("UPDATE covers SET last_access=? WHERE rel=?", (int(time.time()), rel))
+        self.execute("UPDATE covers SET last_access=? WHERE rel=?",
+                     (int(time.time()), self._seal(rel)))
 
     def get_cover(self, rel):
-        return self.query_one("SELECT * FROM covers WHERE rel=?", (rel,))
+        row = self.query_one("SELECT * FROM covers WHERE rel=?", (self._seal(rel),))
+        return self._open_fields(row, "rel")
 
     # -- 过期 / 淘汰 -----------------------------------------------------
     def expired_images(self, cutoff_update_at, limit=5000):
         """expirable=1 且所属漫画 update_at 早于 cuttoff 的图片。"""
-        return self.query(
+        rows = self.query(
             """SELECT i.id, i.path, i.comic_id, i.chapter_id, i.page
                  FROM images i LEFT JOIN comics c ON c.id=i.comic_id
                 WHERE i.expirable=1 AND i.state='ok'
@@ -453,16 +539,22 @@ class Store(object):
                 LIMIT ?""",
             (int(cutoff_update_at), int(limit)),
         )
+        for r in rows:
+            self._open_fields(r, "path")
+        return rows
 
     def stale_images(self, cutoff_access, limit=5000):
         """长期没被访问的图片（按 last_access 旧→新），仅 expirable=1。"""
-        return self.query(
+        rows = self.query(
             """SELECT id,path,comic_id,chapter_id,page FROM images
                 WHERE expirable=1 AND state='ok'
                   AND COALESCE(last_access, fetched_at, 0) < ?
                 ORDER BY COALESCE(last_access, fetched_at, 0) ASC LIMIT ?""",
             (int(cutoff_access), int(limit)),
         )
+        for r in rows:
+            self._open_fields(r, "path")
+        return rows
 
     def oldest_images(self, limit=500, skip_comics=()):
         sql = """SELECT id,path,comic_id FROM images
@@ -473,7 +565,10 @@ class Store(object):
             args.extend([str(x) for x in skip_comics])
         sql += " ORDER BY COALESCE(last_access, fetched_at, 0) ASC LIMIT ?"
         args.append(int(limit))
-        return self.query(sql, tuple(args))
+        rows = self.query(sql, tuple(args))
+        for r in rows:
+            self._open_fields(r, "path")
+        return rows
 
     def oldest_covers(self, limit=500, skip_comics=()):
         sql = """SELECT rel FROM covers WHERE expirable=1"""
@@ -483,13 +578,16 @@ class Store(object):
             args.extend([str(x) for x in skip_comics])
         sql += " ORDER BY COALESCE(last_access, fetched_at, 0) ASC LIMIT ?"
         args.append(int(limit))
-        return self.query(sql, tuple(args))
+        rows = self.query(sql, tuple(args))
+        for r in rows:
+            self._open_fields(r, "rel")
+        return rows
 
     def delete_image(self, iid):
         self.execute("DELETE FROM images WHERE id=?", (iid,))
 
     def delete_cover(self, rel):
-        self.execute("DELETE FROM covers WHERE rel=?", (rel,))
+        self.execute("DELETE FROM covers WHERE rel=?", (self._seal(rel),))
 
     # -- 统计 ------------------------------------------------------------
     def stats(self):

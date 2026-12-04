@@ -6,7 +6,13 @@
     "url_prefix": "/jm",
     "gunicorn_workers": 2,
     "gunicorn_threads": 4,
-    "api_key": ""
+    "api_key": "jmbq-cdn-2026-7f3a91",
+    "img_token": "optional"
+  },
+  "crypto": {
+    "secret": "",
+    "token_ttl": 604800,
+    "token_skew": 300
   },
   "jm": {
     "username": "",
@@ -47,7 +53,8 @@
   "disk": {
     "water_pct": 85,
     "target_pct": 75,
-    "min_free_mb": 512
+    "min_free_mb": 512,
+    "encrypt": true
   },
   "retention": {
     "expire_days": 3

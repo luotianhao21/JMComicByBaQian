@@ -149,6 +149,11 @@ BASE=http://<host>/jm ./scripts/smoke_test.sh   # 端到端（需要已部署）
 
 ## 版本
 
+- **v1.2.4**（versionCode 24）
+  - server-cdn 三层加密：图片落盘 AES-256-GCM（`JME1` 魔数）、索引路径确定性加密、
+    图片地址改为 `/jm/img/<token>.<ext>`（路径不可见 + 带过期 + 防篡改）
+  - 客户端配 `POST /jm/api/imgtok` 由服务端签 token（App 不持密钥）；还原参数改走 `ch`/`pg`
+  - 兼容：`server.img_token=optional` 时新旧客户端都能用；老服务端会自动退回明文地址
 - **v1.2.3**（versionCode 23）
   - **换回原始发布密钥签名**（证书 `ba738e68…`），可直接覆盖安装 1.1.x，不必卸载
   - 作废 v1.2.1 / v1.2.2 的安装包（那两版用的是临时新密钥，无法覆盖安装）

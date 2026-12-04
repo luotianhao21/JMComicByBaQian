@@ -207,13 +207,45 @@ class ImageService(object):
         tmp, nbytes, ctype = self._download(rest)
         try:
             os.makedirs(os.path.dirname(abs_path), exist_ok=True)
-            os.replace(tmp, abs_path)
+            self._store_bytes(tmp, abs_path)
         except OSError as e:
             _unlink(tmp)
             raise ImageError("write failed: %s" % e, 500)
         self.record_ok(rest, rel, nbytes, comic_id=comic_id, expirable=expirable)
         self.mark_ok()
         return abs_path
+
+    def _store_bytes(self, tmp, abs_path):
+        """把下载好的 tmp 写成最终文件：开了 disk.encrypt 就先加密再落盘。
+
+        加密时写的是 ``JME1‖iv‖ct‖tag``，文件名/扩展名不变（mimetype 仍按扩展名判断），
+        服务端读的时候用 read_media() 解回来。
+        """
+        crypto = self.settings.crypto() if self.settings.disk_encrypt else None
+        if crypto is None:
+            os.replace(tmp, abs_path)
+            return
+        with open(tmp, "rb") as f:
+            plain = f.read()
+        sealed = crypto.seal_media(plain)
+        tmp2 = tmp + ".enc"
+        with open(tmp2, "wb") as f:
+            f.write(sealed)
+            f.flush()
+            os.fsync(f.fileno())
+        try:
+            os.replace(tmp2, abs_path)
+        finally:
+            _unlink(tmp)
+            _unlink(tmp2)
+
+    def read_media(self, abs_path):
+        """读出图片明文：密文自动解密，历史明文原样返回。"""
+        with open(abs_path, "rb") as f:
+            blob = f.read()
+        if not self.settings.disk_encrypt:
+            return blob
+        return self.settings.crypto().open_media(blob)
 
     def resolve(self, rest, want_write=False):
         """(rel, abs_path, hit) —— 未命中则抓取。"""

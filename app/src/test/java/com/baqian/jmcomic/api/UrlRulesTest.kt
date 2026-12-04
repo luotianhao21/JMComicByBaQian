@@ -1,6 +1,7 @@
 package com.baqian.jmcomic.api
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -74,4 +75,32 @@ class UrlRulesTest {
             UrlRules.coverUrl(UrlRules.imageHost("http://h/jm"), "1494625", "1796116856")
         )
     }
-}
+
+    // ─────────── 图片 token 地址（v1.2.4：服务端加密后的图片地址） ───────────
+
+    @Test
+    fun restOfProxyImage_only_matches_own_root() {
+        val root = "http://124.221.150.117"
+        assertEquals("media/photos/1494625/00001.webp",
+            UrlRules.restOfProxyImage("$root/jm/img/media/photos/1494625/00001.webp", root))
+        // 带 query 也能取到 rest（query 属于反混淆参数，不参与加密）
+        assertEquals("media/photos/1/00001.webp",
+            UrlRules.restOfProxyImage("$root/jm/img/media/photos/1/00001.webp?scramble=7&dv=2", root))
+        // 官方线路地址 / 别的服务端 / 已经 token 化的地址 → 都不该再处理
+        assertNull(UrlRules.restOfProxyImage("https://cdn-msp.jmdanjonproxy.vip/media/photos/1/1.webp", root))
+        assertNull(UrlRules.restOfProxyImage("$root/jm/img/AbC-token.webp", root))
+        assertNull(UrlRules.restOfProxyImage("", root))
+    }
+
+    @Test
+    fun tokenImageUrl_keeps_extension_for_downloader() {
+        val root = "http://h"
+        assertEquals("http://h/jm/img/TOK.webp",
+            UrlRules.tokenImageUrl(root, "TOK", "media/photos/1494625/00001.webp"))
+        // 未知扩展名就不带后缀，服务端以 token 内的路径为准
+        assertEquals("http://h/jm/img/TOK",
+            UrlRules.tokenImageUrl(root, "TOK", "media/photos/1494625/00001"))
+        // 传入 root 带 /jm 时也要归一化，避免 /jm/jm/img
+        assertEquals("http://h/jm/img/TOK.jpg",
+            UrlRules.tokenImageUrl("http://h/jm", "TOK", "media/albums/1_3x4.jpg"))
+    }}

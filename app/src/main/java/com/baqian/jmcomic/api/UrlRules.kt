@@ -40,6 +40,35 @@ object UrlRules {
     /** 服务端写接口（token/status/favorites/sync）基址：`{root}/jm/api/{name}`。 */
     fun apiActionUrl(raw: String, name: String): String =
         "${normalizeBase(raw)}/jm/api/${name.trimStart('/')}"
+    /** 图片文件扩展名白名单（token 地址末尾要带上，客户端解析扩展名用） */
+    private val IMG_EXTS = setOf("webp", "jpg", "jpeg", "png", "gif", "avif", "bmp")
+
+    /**
+     * 从「本机代理的图片地址」里取出 rest（`media/...`）。
+     *
+     * 只有 `{root}/jm/img/media/...` 这种自家地址才返回非空；
+     * 官方线路地址（DIRECT 模式）返回 null —— 那些不该被换成 token。
+     */
+    fun restOfProxyImage(url: String, root: String): String? {
+        val base = normalizeBase(root)
+        if (base.isEmpty()) return null
+        val prefix = "$base/jm/img/"
+        if (!url.startsWith(prefix)) return null
+        val rest = url.substring(prefix.length).substringBefore('?')
+        return if (rest.startsWith("media/")) rest else null
+    }
+
+    /**
+     * token 形式的图片地址：`{root}/jm/img/{token}{ext}`。
+     *
+     * 扩展名只是给客户端自己看的（下载器落盘要用、Coil 判断 mimetype 也用），
+     * 服务端以 token 里加密的路径为准，不看这个后缀。
+     */
+    fun tokenImageUrl(root: String, token: String, rest: String): String {
+        val ext = rest.substringBefore('?').substringAfterLast('/').substringAfterLast('.', "").lowercase()
+        val suffix = if (ext in IMG_EXTS) ".$ext" else ""
+        return "${normalizeBase(root)}/jm/img/$token$suffix"
+    }
 
     /**
      * 封面地址。updateAt 非空时带 `?v=`，避免 CDN/Coil 缓存到换图前的旧封面。

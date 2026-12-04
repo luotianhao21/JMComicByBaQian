@@ -34,6 +34,11 @@ DEFAULTS = {
         # 共享密钥：非空时 /jm/api/* 需要请求头 X-JM-Key: <api_key>
         # 留空 = 不校验（仅限内网）。/jm/health、/jm/jm/*、/jm/img/* 永远公开。
         "api_key": "",
+        # 图片 URL 是否走加密 token：
+        #   "required" —— 只认 /img/<token>.<ext>，明文路径一律 400（推荐，App v1.2.4+）
+        #   "optional" —— 两种都认（兼容还没升级的旧 App，灰度期用）
+        #   "off"      —— 老行为，明文路径
+        "img_token": "optional",
     },
     "jm": {
         # 服务器自己的 JM 账号（同步用；留空则不登录，只同步封面）
@@ -80,6 +85,8 @@ DEFAULTS = {
         "water_pct": 85,     # 超过就淘汰
         "target_pct": 75,    # 淘汰到这个水位以下
         "min_free_mb": 512,  # 剩余空间低于此值也触发
+        # 图片落盘加密（AES-256-GCM，带 JME1 魔数）。默认开；关掉仅供排障。
+        "encrypt": True,
     },
     "retention": {
         "expire_days": 3,
@@ -99,6 +106,15 @@ DEFAULTS = {
     "paths": {
         "data_dir": "data",
         "log_dir": "logs",
+    },
+    # 加密。secret 为空时退回用 jm.secret 派生（仍然加密，但密钥是公开常量 → 会告警）。
+    # 生产请用 `python3 -c "import secrets;print(secrets.token_hex(32))"` 生成后填进来。
+    "crypto": {
+        "secret": "",
+        # 图片 URL token 有效期（秒），默认 7 天，与 App 侧一致
+        "token_ttl": 604800,
+        # 时钟容差（秒）
+        "token_skew": 300,
     },
 }
 
@@ -268,6 +284,59 @@ class Settings(object):
     def api_key(self):
         """``server.api_key``：非空时 /jm/api/* 要求 ``X-JM-Key`` 头。"""
         return str(self.get("server.api_key", "") or "").strip()
+
+    @property
+    def img_token_mode(self):
+        """``server.img_token``：required / optional / off（非法值一律按 optional 处理并告警）。"""
+        raw = str(self.get("server.img_token", "optional") or "optional").strip().lower()
+        if raw in ("required", "optional", "off"):
+            return raw
+        if raw in ("true", "1", "yes", "on"):
+            return "required"
+        if raw in ("false", "0", "no", ""):
+            return "off"
+        return "optional"
+
+    # -- crypto ----------------------------------------------------------
+    @property
+    def crypto_secret(self):
+        """``crypto.secret``（可用环境变量 JM_CRYPTO_SECRET 覆盖）。
+
+        为空时退回 ``jm.secret`` 派生：仍然加密，但 key 是公开常量，
+        等于"防路人"而不是"防拿到源码的人"，所以会打一条告警。
+        """
+        v = _env_str("JM_CRYPTO_SECRET") or str(self.get("crypto.secret", "") or "").strip()
+        if v:
+            return v
+        return "fallback:" + self.jm_secret
+
+    @property
+    def crypto_secret_is_fallback(self):
+        return not (_env_str("JM_CRYPTO_SECRET")
+                    or str(self.get("crypto.secret", "") or "").strip())
+
+    @property
+    def token_ttl(self):
+        return max(60, int(self.get("crypto.token_ttl", 604800)))
+
+    @property
+    def token_skew(self):
+        return max(0, int(self.get("crypto.token_skew", 300)))
+
+    @property
+    def disk_encrypt(self):
+        return bool(self.get("disk.encrypt", True))
+
+    def crypto(self):
+        """惰性构造并缓存 Crypto（后端缺失会在这里直接抛错）。"""
+        c = getattr(self, "_crypto", None)
+        if c is None:
+            import crypto as crypto_mod
+            c = crypto_mod.Crypto(self.crypto_secret, token_ttl=self.token_ttl,
+                                  token_skew=self.token_skew,
+                                  encrypt_media=self.disk_encrypt)
+            self._crypto = c
+        return c
 
     # -- jm --------------------------------------------------------------
     @property

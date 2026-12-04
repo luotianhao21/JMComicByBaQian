@@ -32,10 +32,12 @@ import json
 import os
 import threading
 import time
+from email.utils import formatdate
 from urllib.parse import urlsplit
 
 from flask import Flask, jsonify, request, send_file, Response
 
+import crypto as crypto_mod
 import imgsvc
 import jmapi
 import store as store_mod
@@ -70,7 +72,13 @@ IMG_OK_WINDOW = 300     # /jm/health 的 img_ok：最近 5 分钟有没有成功
 # URL 改写
 # ---------------------------------------------------------------------------
 def rewrite_url(value, settings):
-    """把上游 CDN 绝对地址改写成 ``{PUBLIC_BASE}{prefix}/img`` + 原 path + query。"""
+    """把上游 CDN 绝对地址改写成 ``{PUBLIC_BASE}{prefix}/img/…``。
+
+    token 模式下输出 ``{prefix}/img/<token>.<ext>?<原 query>``：
+    真实路径被 AES-256-GCM 封在 token 里，客户端看不到 ``media/photos/…``，
+    也改不了（GCM tag 校验），并且带过期时间。
+    query 原样保留 —— App 的 DescrambleInterceptor 还要读 ``?scramble=&dv=``。
+    """
     if not isinstance(value, str):
         return value
     v = value.strip()
@@ -89,12 +97,25 @@ def rewrite_url(value, settings):
         path = sp.path or ""
         if not path or path == "/":
             return prefix
-        return prefix + path + (("?" + sp.query) if sp.query else "")
+        return _img_url(settings, prefix, path, sp.query)
     if v.startswith("/media/"):
-        return prefix + v
+        return _img_url(settings, prefix, v, "")
     if v.startswith("media/"):
-        return prefix + "/" + v
+        return _img_url(settings, prefix, "/" + v, "")
     return value
+
+
+def _img_url(settings, prefix, path, query):
+    """拼出图片地址：token 模式加密路径，off 模式保持老行为。"""
+    mode = settings.img_token_mode
+    if mode == "off":
+        return prefix + path + (("?" + query) if query else "")
+    token = settings.crypto().encode_token(path.lstrip("/"))
+    ext = os.path.splitext(path)[1].lower()
+    if ext not in MIME_BY_EXT:
+        ext = ""
+    url = "%s/%s%s" % (prefix, token, ext)
+    return url + (("?" + query) if query else "")
 
 
 def rewrite_payload(obj, settings, depth=0):
@@ -311,6 +332,14 @@ def create_app(settings=None, store=None, client=None, svc=None, probe=None):
                     "cover_bytes": stats.get("cover_bytes", 0),
                     "comics": stats.get("comics", 0),
                 },
+                # 加密状态：App 据此决定图片地址用 token 形式还是老的 img_host+path
+                "img_token": settings.img_token_mode,
+                "disk_encrypt": bool(settings.disk_encrypt),
+                "crypto": {
+                    "backend": crypto_mod.backend(),
+                    "token_ttl": settings.token_ttl,
+                    "key_fallback": settings.crypto_secret_is_fallback,
+                },
             }
             return jsonify(body), 200
 
@@ -374,6 +403,45 @@ def create_app(settings=None, store=None, client=None, svc=None, probe=None):
                                 "host": res.host}), 401
             return jsonify({"code": 200, "data": res.payload,
                             "host": res.host})
+
+        # ---------------- 图片 URL 签 token ----------------
+        @route("/api/imgtok", endpoint="apiimgtok_" + tag, methods=["POST"])
+        def apiimgtok():
+            """把一批图片路径换成加密 token（App 用它给阅读页/下载页拼地址）。
+
+            为什么由服务端签而不是 App 自己算：密钥只留在服务端，
+            App 拿到的 token 只能访问服务端当时给出过的那批路径，且带过期。
+            请求体：{"paths": ["media/photos/1494625/00001.webp", ...]}
+            返回： {"ok":true,"tokens":{path: token},"ttl":604800,"mode":"optional"}
+            """
+            denied = _require_key()
+            if denied is not None:
+                return denied
+            payload = request.get_json(silent=True) or {}
+            paths = payload.get("paths")
+            if not isinstance(paths, list) or not paths:
+                return jsonify({"ok": False, "msg": "paths required"}), 400
+            if len(paths) > 2000:
+                return jsonify({"ok": False, "msg": "too many paths (max 2000)"}), 413
+            mode = settings.img_token_mode
+            if mode == "off":
+                return jsonify({"ok": True, "mode": mode, "tokens": {},
+                                "msg": "img_token disabled"})
+            crypto = settings.crypto()
+            out = {}
+            for raw in paths:
+                if not isinstance(raw, str):
+                    continue
+                p = raw.strip().lstrip("/")
+                if not p or ".." in p.split("/"):
+                    continue
+                try:
+                    rel = store_mod.normalize_rest(p)   # 兼作路径合法性校验
+                except store_mod.PathError:
+                    continue
+                out[p] = crypto.encode_token(rel)
+            return jsonify({"ok": True, "mode": mode, "ttl": settings.token_ttl,
+                            "tokens": out})
 
         # ---------------- token 推送 ----------------
         @route("/api/token", endpoint="apitoken_" + tag, methods=["POST"])
@@ -470,32 +538,72 @@ def create_app(settings=None, store=None, client=None, svc=None, probe=None):
         @route("/img/<path:rest>", endpoint="img_" + tag, methods=["GET", "HEAD"])
         def img(rest):
             write_only = request.args.get("w") in ("1", "true", "yes")
+            mode = settings.img_token_mode
+            token_state = "off"
+
+            # token 模式：<rest> 是「token[.ext]」，真实路径藏在 token 里。
+            # optional 模式下解不开就退回"当明文路径用"，这样还没升级的旧 App 也不会 404。
+            # 关键：只有**解码成功**才把 rest 换掉；失败时必须保留原来的（含扩展名的）路径，
+            # 否则 fallback 会丢扩展名 → 本地路径找不到 → 白跑一次回源。
+            if mode != "off":
+                stem, ext = os.path.splitext(rest)
+                probe = stem if ext.lower() in MIME_BY_EXT else rest
+                try:
+                    payload = settings.crypto().decode_token(probe)
+                    rest = payload["p"].lstrip("/")
+                    token_state = "ok"
+                except crypto_mod.ExpiredToken:
+                    if mode == "required":
+                        return jsonify({"code": 410, "msg": "image token expired"}), 410
+                    token_state = "expired"
+                except crypto_mod.CryptoError:
+                    if mode == "required":
+                        return jsonify({"code": 400, "msg": "bad image token"}), 400
+                    token_state = "bad"
+
             try:
                 rel, path, hit = svc.resolve(rest, want_write=write_only)
             except store_mod.PathError as e:
-                return jsonify({"code": 400, "msg": "bad path: %s" % e,
-                                "path": rest}), 400
+                return jsonify({"code": 400, "msg": "bad path: %s" % e}), 400
             except imgsvc.ImageError as e:
-                return jsonify({"code": e.status, "msg": e.msg,
-                                "path": rest}), e.status
+                return jsonify({"code": e.status, "msg": e.msg}), e.status
+
             if write_only:
                 resp = Response(status=204)
                 resp.headers["X-Cache"] = "HIT" if hit else "MISS"
-                resp.headers["X-Path"] = rel
+                resp.headers["X-Token"] = token_state
                 return resp
+
             _throttled_touch(rest)
             ext = os.path.splitext(path)[1].lower()
             mimetype = MIME_BY_EXT.get(ext, "application/octet-stream")
             try:
-                resp = send_file(path, mimetype=mimetype, conditional=True,
-                                 etag=True, max_age=CACHE_MAX_AGE,
-                                 last_modified=os.path.getmtime(path))
+                st = os.stat(path)
             except OSError as e:
-                return jsonify({"code": 404, "msg": "file gone: %s" % e,
-                                "path": rest}), 404
+                return jsonify({"code": 404, "msg": "file gone: %s" % e}), 404
+
+            # ETag 用「密文文件的 mtime+size」算：不解密就能判断 304，省一次全量解密
+            etag = '"%x-%x"' % (int(st.st_mtime), int(st.st_size))
+            if request.headers.get("If-None-Match") == etag:
+                resp = Response(status=304)
+                resp.headers["ETag"] = etag
+                resp.headers["Cache-Control"] = "public, max-age=%d" % CACHE_MAX_AGE
+                resp.headers["X-Cache"] = "HIT" if hit else "MISS"
+                resp.headers["X-Token"] = token_state
+                return resp
+
+            try:
+                data = svc.read_media(path)     # 磁盘密文在这里解成明文
+            except Exception as e:
+                return jsonify({"code": 500, "msg": "decrypt failed: %s" % e}), 500
+
+            resp = Response(data, mimetype=mimetype)
             resp.headers["Cache-Control"] = "public, max-age=%d" % CACHE_MAX_AGE
+            resp.headers["ETag"] = etag
+            resp.headers["Last-Modified"] = formatdate(st.st_mtime, usegmt=True)
             resp.headers["X-Cache"] = "HIT" if hit else "MISS"
-            resp.headers["X-Path"] = rel
+            resp.headers["X-Token"] = token_state
+            # 注意：不再回 X-Path —— 路径属于"本地图片信息"，token 模式下不该从响应里漏出去
             return resp
 
         # ---------------- 根 ----------------
@@ -510,6 +618,7 @@ def create_app(settings=None, store=None, client=None, svc=None, probe=None):
                     "%s/jm/<endpoint>" % base,
                     "%s/jm/login" % base,
                     "%s/api/token" % base,
+        "%s/api/imgtok" % base,
                     "%s/api/status" % base,
                     "%s/api/favorites" % base,
                     "%s/api/sync/run" % base,

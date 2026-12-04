@@ -263,6 +263,66 @@ class JMComicAPI(app: Context? = null) {
     }
 
     /** 设置页「测试连接」用；成功后立刻切到 PROXY，失败保持现状（并让下次 bootstrap 重新判定） */
+    /**
+     * 图片 token 模式：`off` / `optional` / `required` / `unknown`（还没问过服务端）。
+     *
+     * 由 [signImageUrls] 第一次调用时从服务端响应里学到并缓存：
+     *  - `off`：服务端没开加密 → 以后不再白问一次；
+     *  - 老服务端没有这个端点（404）也记 `off`，退回明文 imgHost+path。
+     */
+    @Volatile private var imgTokenMode: String = "unknown"
+    fun imgTokenMode(): String = imgTokenMode
+
+    /**
+     * 把一批图片地址换成**服务端签发的加密 token** 地址。
+     *
+     * 为什么让服务端签、而不是 App 自己算：密钥只存在服务端。
+     * App 只拿到"就这批路径、就这段时间"有效的 token，拿不到能签任意路径的钥匙
+     * （本地 CDN 那种把 secret 打进 APK 的做法放在公网服务上不安全）。
+     *
+     * 返回 old→new 映射；空表表示"保持原地址"：非 PROXY、路径不是自家、
+     * 服务端不支持（老版本 404）、或服务端明确关闭了加密。
+     */
+    suspend fun signImageUrls(urls: List<String>): Map<String, String> {
+        if (mode != ApiMode.PROXY || imgTokenMode == "off") return emptyMap()
+        val root = serverClient.baseUrl()
+        if (root.isEmpty()) return emptyMap()
+        val restByUrl = LinkedHashMap<String, String>()
+        val paths = LinkedHashSet<String>()
+        for (u in urls) {
+            if (u.isEmpty()) continue
+            val rest = UrlRules.restOfProxyImage(u, root) ?: continue
+            restByUrl[u] = rest
+            paths += rest
+        }
+        if (paths.isEmpty()) return emptyMap()
+
+        val res = serverClient.postApiAction("imgtok", mapOf("paths" to paths.toList()))
+        val text = (res as? ProxyResult.Ok)?.text
+        if (text == null) {
+            // Rejected（老服务端/未实现）与 Down 都按"没开"处理，避免每章都白问一次
+            imgTokenMode = "off"
+            if (res is ProxyResult.Down) Log.w(TAG, "imgtok 不可用，图片继续用明文路径")
+            return emptyMap()
+        }
+        val parsed = try {
+            Gson().fromJson(text, Map::class.java) as? Map<*, *>
+        } catch (_: Exception) {
+            null
+        }
+        val modeStr = parsed?.get("mode")?.toString()?.lowercase().orEmpty()
+        imgTokenMode = if (modeStr in setOf("off", "optional", "required")) modeStr else "off"
+        val tokensRaw = parsed?.get("tokens") as? Map<*, *>
+        if (tokensRaw.isNullOrEmpty()) return emptyMap()
+        val out = HashMap<String, String>(restByUrl.size)
+        for ((u, rest) in restByUrl) {
+            val tok = tokensRaw[rest]?.toString()?.takeIf { it.isNotBlank() } ?: continue
+            out[u] = UrlRules.tokenImageUrl(root, tok, rest)
+        }
+        if (out.isNotEmpty()) Log.i(TAG, "imgtok: ${out.size} 个图片地址已换成 token（$imgTokenMode）")
+        return out
+    }
+
     suspend fun applyServerUrl(url: String): Boolean {
         val base = url.trim().trimEnd('/')
         if (base.isEmpty()) { enterDirect("用户清空服务端"); return false }

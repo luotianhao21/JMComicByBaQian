@@ -1,6 +1,27 @@
 # 变更记录
 
-## v1.2.3（未发布）
+## v1.2.4（未发布）
+
+### server-cdn 三层加密（本版核心）
+密钥统一从 `crypto.secret` 派生，`install.sh` 首次安装会用 `secrets.token_hex(32)` 生成：
+
+- **图片落盘加密**：写盘前 AES-256-GCM，文件以魔数 `JME1` 开头；读取自动解密。
+  升级前的明文缓存按魔数识别、仍可正常读，过期淘汰后自然消失。`disk.encrypt=off` 仅供排障。
+- **索引加密**：`images.path` / `covers.rel` / `comics.cover_path` 用**确定性** GCM 密封
+  （`enc1:` 前缀；iv 由明文 HMAC 派生 → 同一路径密文相同，等值查询与 `ON CONFLICT` 照旧成立），
+  库里不再出现明文路径。老库在 `init()` 时自动迁移，迁移后 `VACUUM` + 清 WAL，旧明文不残留。
+- **图片 URL token**：`/jm/img/<token>.<ext>`，
+  token = `base64url(iv ‖ AES-256-GCM({"p":路径,"e":过期时间}))`：路径不可见、带过期、改一字节即拒。
+  `server.img_token` 三档：`required` 只认 token、`optional` 两种都认（灰度期，旧 App 不受影响）、`off`。
+
+### 客户端配合
+- 新增 `POST /jm/api/imgtok`：**服务端签 token**，App 不持有能签任意路径的密钥；
+  打开一章时一次请求签一批页地址。服务端没开 / 老版本 404 → 自动退回明文地址，阅读不受影响。
+- 阅读页与预加载的还原参数改用显式 `ch`/`pg` 查询参数：token 地址里没有
+  `/media/photos/{章节}/{页码}` 这段明文，`DescrambleInterceptor` 靠参数还原（老地址仍走正则兜底）。
+- `/jm/health` 新增 `img_token`、`disk_encrypt`、`crypto.backend` 字段，线上是否真开了加密一目了然。
+
+## v1.2.3（versionCode 23）
 
 ### 修复
 - **搜索结果页从详情返回后会自动跳回顶部**：进详情会离开组合，返回时 `LaunchedEffect(searchSeq)`

@@ -252,7 +252,15 @@ class DataRepository(ctx: Context) {
             is String -> v.substringBefore('.').trim().toLongOrNull() ?: 0L
             else -> 0L
         }
-        return ComicReadData(chapterId, d["name"]?.toString()?:"", totalPages, scrambleId, parsePages(d["images"], chapterId), d["addtime"]?.toString()?:"")
+        val pages0 = parsePages(d["images"], chapterId)
+        // 服务端开了图片加密（img_token）时，把这一章的页地址换成 token：
+        // 一次请求签一批，失败/老服务端返回空表就保持原地址，不影响阅读。
+        val pages = if (pages0.isEmpty()) pages0 else {
+            val signed = try { api.signImageUrls(pages0.map { it.image }) } catch (_: Exception) { emptyMap() }
+            if (signed.isEmpty()) pages0
+            else pages0.map { p -> signed[p.image]?.let { p.copy(image = it) } ?: p }
+        }
+        return ComicReadData(chapterId, d["name"]?.toString()?:"", totalPages, scrambleId, pages, d["addtime"]?.toString()?:"")
     }
 
     suspend fun getComicChapters(id: String) = parseChapters(api.getComicChapters(id)?.get("series"))
