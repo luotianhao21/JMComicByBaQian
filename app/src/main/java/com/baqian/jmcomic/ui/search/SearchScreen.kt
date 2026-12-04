@@ -56,6 +56,15 @@ class SearchViewModel : ViewModel() {
     /** 每次真正发起搜索自增；UI 据此把结果列表滚回顶部（换关键词/重新搜都算一次） */
     var searchSeq by mutableIntStateOf(0)
 
+    /**
+     * 已经被 UI 消费掉的 [searchSeq]。
+     *
+     * 为什么必须有：进详情页会离开组合，返回时组合是新建的，`LaunchedEffect(searchSeq)` 会重跑一次。
+     * 如果只看 `searchSeq > 0` 就滚回顶部，用户「滑到底 → 点开一本 → 返回」会被强行弹回第一条。
+     * 这个标记跟着 ViewModel（= NavBackStackEntry）活，所以返回时 seq 与 handled 相等 → 不动位置。
+     */
+    var handledSearchSeq by mutableIntStateOf(0)
+
     fun doSearch(repo: DataRepository, q: String = query, p: Int = 1, s: String = sort) {
         if (q.isBlank()) return
         searchSeq++
@@ -135,8 +144,13 @@ fun SearchScreen(
     }
     // 新的一次搜索（换了关键词 / 重新搜）→ 回到第一页顶部。
     // 只看 page 不够：从第 1 页再搜第 1 页时 page 没变，列表会停在旧位置。
+    // 也不能只看 searchSeq > 0：从详情页返回时组合重建、effect 重跑，会误判成「又搜了一次」。
+    // 用 handledSearchSeq（存在 VM 里，跟着返回栈条目活）标记「这次搜索已经处理过」。
     LaunchedEffect(vm.searchSeq) {
-        if (vm.searchSeq > 0) gridState.scrollToItem(0)
+        if (shouldResetSearchScroll(vm.searchSeq, vm.handledSearchSeq)) {
+            vm.handledSearchSeq = vm.searchSeq
+            gridState.scrollToItem(0)
+        }
     }
 
     val sortOptions = listOf("最新" to "", "最多浏览" to "mv", "最多图片" to "mp", "最多爱心" to "tf")
