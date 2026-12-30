@@ -169,3 +169,51 @@ GET /comic_read?id={photoId}
 2. 图片 CDN 域可枚举且**内容相同**（同一对象），任意一条即可取到数据 → 服务端可固定 2~3 条做 failover。
 3. 图片对象**公开可读**（无需登录），`comic_read` 的页列表需登录。
 4. 单页 webp 约 100~500KB；封面 `_3x4.jpg` 约 40~120KB。
+
+## 10. 我们自己的服务端公开接口（非官方，v1.2.7）
+
+> 上面 1–9 节都是**官方** JM3 的接口。这一节是 `server_backend`（`http://124.221.150.117`）
+> 给我们客户端用的接口，用来把第 3 节那批「每次随机、可能 0 字节」的 `img_host`
+> 变成一份**实测可用**的线路池。部署与巡检设计见 `docs/JM3-CDN-AUTOSYNC.md`。
+
+### 10.1 `GET /api/jm3/cdn-pool`（公开、免鉴权、只读）
+
+```json
+{"code":200,"data":{
+  "schema":1,
+  "revision":7,
+  "updated_at":"2026-12-31T03:12:44+08:00",
+  "hosts":["https://cdn-msp.jmdanjonproxy.vip","https://cdn-msp2.jmapiproxy1.cc"],
+  "official_version":"2.1.17"}}
+```
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `schema` | int | 契约版本，当前 `1`；加字段不升版本 |
+| `revision` | int | 线路集合版本，集合变化才 +1；客户端据此判断要不要替换本地池 |
+| `updated_at` | string | 本轮写入时间（ISO 8601 带时区偏移） |
+| `hosts` | string[] | 实测可用的图片 origin（`https://host`，无路径，可拼第 3 节的 `media/...` 规则） |
+| `official_version` | string | 本轮认到的官方 APK 版本，未认到为 `""` |
+
+- 响应头：`ETag: "jm3cdn-<revision>"`、`Cache-Control: no-cache`；
+  请求带匹配的 `If-None-Match` → **304** 空体。
+- 空库 / 从未巡检：`revision:0`、`hosts:[]`、`official_version:""`。
+  **客户端必须能容忍空池**，回退自身内置线路，不得因空池阻塞首屏。
+- 该清单只增不减，最长 80 条；服务端不会代理图片流量，图片仍由客户端直连 `hosts[]`。
+
+### 10.2 `GET /api/admin/jm3/status`（管理员）
+
+`Authorization: Bearer <admin token>`（`POST /api/admin/login` 签发，12h）；普通用户 token → 403。
+
+```json
+{"code":200,"data":{
+  "state":{"schema":1,"revision":7,"hosts":["https://…"],"meta":{…},"updated_at":"…"},
+  "runs":[{"id":12,"started_at":"…","finished_at":"…","trigger":"timer","ok":true,
+           "apk_version":"2.1.17","hot_version":"…","apk_sha256":"…","apk_size":30146162,
+           "hosts_found":12,"hosts_valid":9,"hosts_added":3,"revision":7,"error":null}]}}
+```
+
+- `meta` 是内部元数据（`api_hosts`、`host_details`、包 hash、`last_success_at` 等），
+  **只在管理端可见**，公开接口绝不下发。
+- `runs` 最多 20 条，按 `id` 倒序；`ok` 已转 bool，失败原因在 `error`。
+- 巡检连续性判断：`meta.last_success_at` 长时间不前进 = 多轮失败（清单会冻在旧版本）。

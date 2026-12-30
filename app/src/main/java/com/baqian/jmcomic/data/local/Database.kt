@@ -3,6 +3,7 @@ package com.baqian.jmcomic.data.local
 import androidx.room.*
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "cached_comics")
 data class CachedComic(@PrimaryKey val id:String,val name:String="",val author:String="",val tags:String="",val cover:String="",val localCoverPath:String="",val isFavorite:Boolean=false,val favoriteFolder:String="",val isPinned:Boolean=false,val pinOrder:Int=0,val addTime:Long=System.currentTimeMillis())
@@ -96,7 +97,12 @@ data class DownloadEntity(
     val status: Int = STATUS_RUNNING,
     val sizeBytes: Long = 0L,
     val updatedAt: Long = 0L,
-    val error: String = ""
+    val error: String = "",
+    /**
+     * 作者（v7 新增）。下载页卡片要显示作者，而离线态**不该**再回网络查详情，
+     * 所以发起下载时把详情页拿到的 author 一起落库。老记录迁移后是空串（不崩、不显示）。
+     */
+    val author: String = ""
 ) {
     companion object {
         const val STATUS_RUNNING = 0
@@ -120,6 +126,12 @@ data class DownloadEntity(
     @Query("UPDATE cached_comics SET isPinned=:p,pinOrder=:po WHERE id=:id") suspend fun updatePin(id:String,p:Boolean,po:Int)
     @Query("UPDATE cached_comics SET addTime=:t WHERE id=:id") suspend fun updateAddTime(id:String,t:Long)
     @Query("DELETE FROM cached_comics WHERE isFavorite=1 AND id IN (:ids)") suspend fun deleteFavs(ids:List<String>)
+    /**
+     * 收藏 id 的**响应式**投影（v7）：只取主键列，供全站卡片徽标聚合。
+     * 为什么不用 getFavorites()：徽标要跟着收藏变化实时刷新，Flow 才能让
+     * 收藏/取消收藏后所有页面的卡片自动重绘，而不是等下次进页面才更新。
+     */
+    @Query("SELECT id FROM cached_comics WHERE isFavorite=1") fun favoriteIdsFlow(): Flow<List<String>>
 }
 @Dao interface DetailDao {
     @Query("SELECT * FROM cached_details WHERE comicId=:id") suspend fun get(id:String): CachedDetail?
@@ -180,6 +192,8 @@ data class DownloadEntity(
     @Query("UPDATE downloads SET status=:status, error=:error, updatedAt=:now WHERE comicId=:id") suspend fun setStatus(id: String, status: Int, error: String, now: Long)
     @Query("DELETE FROM downloads WHERE comicId=:id") suspend fun delete(id: String)
     @Query("SELECT COUNT(*) FROM downloads") suspend fun count(): Int
+    /** 全部下载记录的响应式投影（v7）：卡片徽标只需要 comicId + status，但整行取出来更省事且行数很少 */
+    @Query("SELECT * FROM downloads") fun allFlow(): Flow<List<DownloadEntity>>
 }
 @Dao interface SearchHistoryDao {
     @Query("SELECT * FROM search_history ORDER BY time DESC LIMIT 50") suspend fun getRecent(): List<SearchHistory>
@@ -200,7 +214,7 @@ data class DownloadEntity(
     @Query("DELETE FROM trash WHERE id IN (:ids)") suspend fun deleteByIds(ids:List<String>)
     @Query("DELETE FROM trash") suspend fun clear()
 }
-@Database(entities=[CachedComic::class,CachedDetail::class,CachedChapter::class,FavoriteFolderEntity::class,FavoriteTagEntity::class,SearchHistory::class,CachedImage::class,WatchHistory::class,TrashItem::class,FavoriteItemEntity::class,ComicTagEntity::class,DownloadEntity::class],version=6,exportSchema=false)
+@Database(entities=[CachedComic::class,CachedDetail::class,CachedChapter::class,FavoriteFolderEntity::class,FavoriteTagEntity::class,SearchHistory::class,CachedImage::class,WatchHistory::class,TrashItem::class,FavoriteItemEntity::class,ComicTagEntity::class,DownloadEntity::class],version=7,exportSchema=false)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun comicDao(): ComicDao; abstract fun detailDao(): DetailDao; abstract fun chapterDao(): ChapterDao
     abstract fun folderDao(): FolderDao; abstract fun tagDao(): TagDao; abstract fun searchHistoryDao(): SearchHistoryDao
@@ -302,5 +316,22 @@ val MIGRATION_5_6 = object : Migration(5, 6) {
                 "`updatedAt` INTEGER NOT NULL, `error` TEXT NOT NULL, " +
                 "PRIMARY KEY(`comicId`))"
         )
+    }
+}
+
+/**
+ * v6 → v7：downloads 表加 `author` 列（下载页卡片离线显示作者，不必回网络查详情）。
+ *
+ * 为什么带 `NOT NULL DEFAULT ''`：ALTER TABLE 加列时 SQLite 必须给已存在的行一个值，
+ * 而实体里 author 是非空 String；不给默认值，老记录读出来就是 null → Room 反序列化直接崩。
+ * 实体没写 @ColumnInfo(defaultValue)，所以期望 schema 不带默认值——Room 的 TableInfo 校验
+ * 只在「两侧都来自实体」时比较默认值，这与本文件 MIGRATION_3_4（trash.folderName）同一套路，
+ * 已在 v1.1.x 线上验证过不会误判 schema 不一致。
+ *
+ * 新装用户不走这里：Room 直接按实体建 v7 表（列含 author），两条路径的最终 schema 必须一致。
+ */
+val MIGRATION_6_7 = object : Migration(6, 7) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `downloads` ADD COLUMN `author` TEXT NOT NULL DEFAULT ''")
     }
 }

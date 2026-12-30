@@ -39,22 +39,47 @@ os.environ["JMCOMIC_CONFIG"] = _CONFIG
 import app as app_module            # noqa: E402  (必须在设完环境变量之后)
 
 
+#: 每个用例前要清空的表。v1.2.7 追加 jm3_cdn_state / jm3_sync_runs（巡检状态与运行记录）。
+_TABLES = (
+    "users", "devices", "syncs", "comic_tags", "releases",
+    "jm3_cdn_state", "jm3_sync_runs",
+)
+
+
+def _clear_dir(path):
+    """清空目录内容（目录本身保留）。"""
+    if not os.path.isdir(path):
+        return
+    for name in os.listdir(path):
+        p = os.path.join(path, name)
+        if os.path.isdir(p):
+            shutil.rmtree(p, ignore_errors=True)
+        else:
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
+
 def _wipe_state():
     """每个用例前清库、清文件，保证互相独立。"""
     con = sqlite3.connect(app_module.DB_PATH)
     try:
-        for table in ("users", "devices", "syncs", "comic_tags", "releases"):
-            con.execute("DELETE FROM %s" % table)
+        for table in _TABLES:
+            try:
+                con.execute("DELETE FROM %s" % table)
+            except sqlite3.OperationalError:
+                # 表可能还没建（旧库或精简 schema）：跳过而不是让整套用例崩掉
+                pass
         con.commit()
     finally:
         con.close()
     for d in (app_module.SYNC_DIR, app_module.RELEASES_DIR):
-        for name in os.listdir(d):
-            p = os.path.join(d, name)
-            if os.path.isdir(p):
-                shutil.rmtree(p, ignore_errors=True)
-            else:
-                os.remove(p)
+        _clear_dir(d)
+    # JM3 巡检目录：APK 缓存 / 临时文件 / 锁文件都在这里，用例之间必须干净
+    jm3_root = os.path.join(app_module.DATA_DIR, "jm3")
+    if os.path.isdir(jm3_root):
+        shutil.rmtree(jm3_root, ignore_errors=True)
 
 
 @pytest.fixture(autouse=True)

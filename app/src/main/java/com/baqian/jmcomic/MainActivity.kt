@@ -36,6 +36,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+// v1.2.5：全站徽标快照随生命周期收集（页面不可见时自动停止，省掉后台重组）
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -43,7 +45,9 @@ import androidx.navigation.NavType
 import androidx.navigation.compose.*
 import androidx.navigation.navArgument
 import com.baqian.jmcomic.data.local.PreferenceManager
+import com.baqian.jmcomic.data.model.LibraryBadgeState
 import com.baqian.jmcomic.data.repository.DataRepository
+import com.baqian.jmcomic.ui.components.LibraryBadgesProvider
 import com.baqian.jmcomic.ui.navigation.Routes
 import com.baqian.jmcomic.ui.theme.JMComicTheme
 import com.baqian.jmcomic.ui.splash.SplashScreen
@@ -183,6 +187,14 @@ fun MainApp(prefs: PreferenceManager, repo: DataRepository) {
             }
         }
     }
+    // ── 全站卡片徽标快照（收藏红心 + 下载状态）────────────────────────────────
+    // 在 NavHost 之上 collect 一次，所有页面共享同一份快照：收藏/下载任一表变化 → 这里重发 →
+    // provider 之下的卡片各自 O(1) 读取，不需要每页每卡查库。
+    // remember(repo) 包住 Flow：Activity 级 repo 不会变，但换实例（极端情况）时重新订阅，
+    // 避免拿到旧库的 Flow。initialValue 用空表 = 首帧“无徽标”，不会闪出错误状态。
+    val badgeState by remember(repo) { repo.libraryBadges() }
+        .collectAsStateWithLifecycle(initialValue = LibraryBadgeState())
+    LibraryBadgesProvider(badgeState) {
     CompositionLocalProvider(LocalHazeState provides if (liquidGlass) hazeState else null) {
     Box(modifier = Modifier.fillMaxSize()) {
         // 用 Surface 提供整页背景色与内容色（onBackground），
@@ -251,6 +263,7 @@ fun MainApp(prefs: PreferenceManager, repo: DataRepository) {
         }
         }
         if (showBar) navBar()
+    }
     }
     }
 }

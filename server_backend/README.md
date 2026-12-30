@@ -15,12 +15,15 @@ App 的账户 / 云同步 / 标签 / 云端更新都在这台机器（`124.221.1
 ```
 server_backend/
 ├── app.py                     # 全部后端逻辑（注册/登录/设备/同步/标签/更新/管理后台）
+├── jm3_sync.py                # JM3 官方线路巡检（oneshot，定时器每 2 天触发，不常驻）
 ├── static/admin.html          # 管理后台单页（概览 + 版本发布）
 ├── config.example.json        # 配置模板（jwt_secret / admin_password / public_base_url）
 ├── requirements.txt           # 本地开发用依赖（可选的同款清单见 deploy/）
 ├── deploy/
 │   ├── install.sh             # 一键安装/升级（root）
 │   ├── jmcomic-account.service# systemd 单元（gunicorn 127.0.0.1:8090）
+│   ├── jmcomic-jm3-sync.service   # 巡检 oneshot 单元（www-data，30 分钟超时）
+│   ├── jmcomic-jm3-sync.timer     # 启用后约 2 分钟首跑，之后每 2 天
 │   ├── nginx-ip.conf          # nginx 站点片段（IP 精确匹配 + 128m 上传）
 │   ├── config.example.json    # 配置模板副本
 │   └── requirements.txt       # 服务器依赖（版本范围固定）
@@ -36,11 +39,16 @@ server_backend/
 ```
 /srv/jmaccount/
 ├── app.py  static/  venv/  README.md
+├── jm3_sync.py                # 巡检脚本（install.sh 装成 0644）
 ├── config.json                # 首次安装自动生成（含随机 admin_password）
 └── data/
     ├── jmcomic.db             # SQLite（WAL）
     ├── sync/<uid>.zip         # 每个用户最新一份备份包
-    └── releases/*.apk         # 管理后台上传的安装包（唯一允许下发的目录）
+    ├── releases/*.apk         # 管理后台上传的安装包（唯一允许下发的目录）
+    └── jm3/                   # 巡检工作区（0750）
+        ├── apk/*.apk          # 官方安装包缓存，最多 5 个（0640）
+        ├── tmp/               # 下载中间文件（0700）
+        └── sync.lock          # 单实例锁
 ```
 
 ---
@@ -91,6 +99,24 @@ nginx -t && systemctl reload nginx
 `deploy/nginx-ip.conf` 用 `server_name 124.221.150.117;` 精确匹配 IP，
 **不加 `default_server`** —— 同机还有 `love.baqian.space` / `ocs.baqian.space` 等域名站点，
 抢默认站点会串流量。APK 上传需要 `client_max_body_size 128m;`（已内置）。
+
+### 2.5 JM3 线路巡检（v1.2.7，timer）
+
+`install.sh` 会顺带把 `jm3_sync.py` 装到 `/srv/jmaccount/jm3_sync.py`、装好
+`jmcomic-jm3-sync.service` / `.timer`，建好 `data/jm3/{apk,tmp}` 并 `chown www-data`，
+最后 `systemctl enable jmcomic-jm3-sync.timer`（**不 start service** —— 部署窗口里不额外拉网络巡检；
+timer 若没在跑会被拉起）。启用后约 2 分钟跑第一轮，之后每 2 天一轮。
+
+```bash
+sudo systemctl start jmcomic-jm3-sync.service     # 手动补跑一轮
+journalctl -u jmcomic-jm3-sync -n 100 --no-pager  # 日志（journald，stdout/stderr 都在这）
+systemctl list-timers jmcomic-jm3-sync.timer      # 下次触发时间
+sudo -u www-data /srv/jmaccount/venv/bin/python /srv/jmaccount/jm3_sync.py --status
+```
+
+失败语义：任一步失败（配置源/版本检测/下载校验/线路实测全挂）**不写库**，
+已发布的清单与 `revision` 原样保留，只在 `jm3_sync_runs` 记一条 `ok=0` + `error`。
+设计细节与实测记录见 [`docs/JM3-CDN-AUTOSYNC.md`](../docs/JM3-CDN-AUTOSYNC.md)。
 
 ---
 
@@ -220,6 +246,30 @@ nginx -t && systemctl reload nginx
 | GET | `/health` | `{code:200,data:{time}}`，给部署脚本/监控用 |
 | GET | `/admin` | 管理后台页面 |
 
+### 4.7 JM3 官方线路池（v1.2.7）
+
+**GET `/api/jm3/cdn-pool`** —— 公开、只读、免鉴权，客户端启动时静默拉取
+
+```json
+{"code":200,"data":{
+  "schema":1,"revision":7,
+  "updated_at":"2026-12-31T03:12:44+08:00",
+  "hosts":["https://cdn-msp.jmdanjonproxy.vip","https://cdn-msp2.jmapiproxy1.cc"],
+  "official_version":"2.1.17"}}
+```
+
+- `revision` 只在**线路集合变化**时 +1；集合没变不涨，客户端据此判断要不要换池
+- 空库 / 从未巡检：`revision:0`、`hosts:[]`、`official_version:""`（客户端必须回退内置线路）
+- 响应头带 `ETag: "jm3cdn-<revision>"` 与 `Cache-Control: no-cache`；
+  带匹配 `If-None-Match` 时回 **304** 空体
+- 公开接口只给上面 5 个字段，`meta`（API 主机、探测明细、包 hash）不下发
+
+**GET `/api/admin/jm3/status`** —— 管理员（Bearer admin token）
+
+- → `{"state":{schema,revision,hosts,meta,updated_at},"runs":[…最近 20 条…]}`
+- `runs[]`：`started_at/finished_at/trigger/ok/apk_version/hot_version/apk_sha256/
+  apk_size/hosts_found/hosts_valid/hosts_added/revision/error`
+
 ---
 
 ## 5. 表结构
@@ -258,6 +308,21 @@ releases(
     created_at       TEXT    NOT NULL
 );
 CREATE UNIQUE INDEX idx_releases_channel_ver ON releases(channel, version_code);
+```
+
+JM3 线路池（v1.2.7，写入方是 `jm3_sync.py`，两个接口只读）：
+
+```sql
+-- 当前清单，只有 id=1 一行；hosts_json/meta_json 是 JSON 文本
+jm3_cdn_state(id INTEGER PK CHECK (id = 1), revision INTEGER NOT NULL,
+              hosts_json TEXT NOT NULL, meta_json TEXT NOT NULL, updated_at TEXT NOT NULL);
+
+-- 每轮巡检审计，保留最近 100 条（RUNS_KEEP）
+jm3_sync_runs(id INTEGER PK AUTOINCREMENT, started_at TEXT NOT NULL, finished_at TEXT,
+              trigger TEXT NOT NULL DEFAULT 'timer', ok INTEGER NOT NULL DEFAULT 0,
+              apk_version TEXT, hot_version TEXT, apk_sha256 TEXT, apk_size INTEGER,
+              hosts_found/hosts_valid/hosts_added INTEGER NOT NULL DEFAULT 0,
+              revision INTEGER, error TEXT);
 ```
 
 建表在 `app.py` 的 `SCHEMA` 里，`init_db()` 在每次启动时 `CREATE TABLE IF NOT EXISTS`，

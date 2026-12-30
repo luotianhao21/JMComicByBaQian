@@ -1,0 +1,87 @@
+version: 1
+summary: { total: 14, passed: 13, failed: 0, pending_device: 1 }
+checks:
+  - id: S1
+    assert: "官方更新机制与线路来源已用制品+线上响应核实"
+    run: "JMComic3.apk 2.0.19 source maps + 官方 /setting + version.json + build.enc 解密 + 官方 API 主机 APK 镜像临时下载检查"
+    expect: "明确 APK/热包两种更新、检测字段、真实线路入口"
+    measured: "样本 APK com.JMComic3.app vc=1/vn=2.0.19 30,146,162B；线上 jm3_version=2.1.17、version.json=2.1.17；build.enc 2,987,312B 用公开 encrypt_key AES-CBC 解密成 2,987,296B ZIP，130 entries、内嵌 REACT_APP_VERSION=2.1.17；镜像 APK 5,273,643B sha256 1f1bf41c…aedaf1 vc=20117/vn=2.1.17 appId com.a7m3p9xv.t6qk2z8.app cert 88294155…2d46a。热更新 version.json→build.enc+encrypt_key.json→WebView.setServerBasePath；无原生升级器；原生APK靠弹窗手动链接。"
+    result: pass
+  - id: S2
+    assert: "官方图片线路相对内置池确有扩充，实测可用"
+    run: "多轮 /setting app_img_shunt 采样 + 本机/云机对每条候选 GET Range /media/users/nopic-.gif?v=0"
+    expect: "已有池仍可用；新域通过真实图片字节验证"
+    measured: "观测12个不同 img_host；内置6条仍全206；新增6条 cdn-msp2.jmdanjonproxy.vip、cdn-msp3.jmdanjonproxy.vip、tencent.jmdanjonproxy.xyz、cdn-msp.jmapiproxy1.cc、cdn-msp2.jmapiproxy3.cc、cdn-msp.jmapiproxy3.cc。12条在本机与云机均 206 image/jpeg；探针另用 nopic 得 206 image/gif GIF89a。2.1.17 嵌包无静态CDN域，来自 /setting；比 2.0.19 多第三 TOS 备份 c03（我们的 HostPool 已含）。"
+    result: pass
+  - id: S3
+    assert: "云端巡检器静态与语义审计问题已修并回归"
+    run: "server_backend/jm3_sync.py；sync-auditor 只读审查 + server-tester 回归 + lead 复跑"
+    expect: "真实端点单 scheme、安全校验、缓存硬上限5、失败保留旧 state"
+    measured: "修复 api_hosts 带 scheme 后重复拼 https；原子发布；APK ZIP CRC/成员/版本;热包版本只有校验通过才成为 hot_version；ZIP 炸弹预检；单引号 URL/LRU；prune 保护新包、早退也执行、mtime_ns 排序、陈旧 .part 清理；失败 runs 清理。源文件 sha256 jm3_sync=50c92f32…a3f8、app.py=f0852f8e…7a7。"
+    result: pass
+  - id: S4
+    assert: "server_backend 全量离线单测通过且不访问真实网络"
+    run: "toolchain pyenv -m pytest -q (server_backend)"
+    expect: "0 failed，含新巡检/接口与旧兼容回归"
+    measured: "97 passed in 3.27s；test_jm3_sync.py 49、test_jm3_api.py 13、旧 test_update/test_tags/test_compat 35；断网插件下仍 97 passed。覆盖真算法加解密、合成APK/hot ZIP、失败不改state、热包失败不阻断、首次 revision=1、二次不变、新增主机 revision+1、API ETag304、公开无meta/凭据、**连续6版本只保留5个APK** 等。"
+    result: pass
+  - id: S5
+    assert: "Android JVM 单测与 release 构建通过"
+    run: "gradle :app:testReleaseUnitTest :app:assembleRelease --console=plain --offline"
+    expect: "0 failed；versionCode27/versionName1.2.7；同签名"
+    measured: "BUILD SUCCESSFUL in 53s；11 suites 129 tests / 0 failures / 0 errors / 0 skipped（新增 ImageHostPoolTest 8、Jm3CdnPoolTest 18）。APK dist/JMComicByBaQian-v1.2.7.apk size=2,625,682B sha256=CA8230CDE782B3A1163E7512FA7870B5116B1F5FA2E5DC5C092A5E431960E7C8 md5=4935DCCA53759CACD24D95CAF90CDEBF；aapt vc27/vn1.2.7；apksigner cert ba738e68…76f2；zipalign -c4 通过。"
+    result: pass
+  - id: S6
+    assert: "云端部署备份完成、代码/依赖/unit落盘且既有服务正常"
+    run: "install.sh on 124.221.150.117; sha256sum; systemctl"
+    expect: "旧数据保留；新服务 active；timer enabled/active；哈希一致"
+    measured: "备份 /root/jmaccount-backup-20261230-jm3（旧app.py/README/unit/venv-freeze/Online Backup DB）。部署后 /srv/jmaccount/app.py hash=f085…f67a7、jm3_sync.py=50c9…a3f8 与本地一致；venv cryptography51.0.1；jmcomic-account active；jmcomic-jm3-sync.timer enabled+active；unit无[Install]仅timer拉起。"
+    result: pass
+  - id: S7
+    assert: "systemd timer 真实自动触发首轮并成功"
+    run: "systemctl list-timers / journalctl -u jmcomic-jm3-sync.service / jm3_sync_runs"
+    expect: "启用后约2分钟首跑；ok=1；拉APK/hot并发布"
+    measured: "首次NEXT 20:42:00；service 20:42:01 自动启动→20:44:48完成(2m47s)。run id=1 trigger=timer ok=1 error=''；hosts_found=12 valid=12 added=12；revision=1 updated_at=2026-12-30T20:42:02+08:00。日志 20:42:47 APK synced 2.1.17 size5273643；20:42:52 hot synced size2987296。"
+    result: pass
+  - id: S8
+    assert: "云端只下载/静态解析官方安装包，写入 data/jm3/apk，权限收紧"
+    run: "find /srv/jmaccount/data/jm3 -printf; sha256sum APK"
+    expect: "文件哈希与官方镜像一致；非world可读；不在releases公开目录"
+    measured: "/srv/jmaccount/data/jm3/apk/JMComic3v2.1.17-1f1bf41c3e44.apk 5,273,643B 0640 www-data:www-data；sha256=1f1bf41c3e44db34a2df4da6e6d06dbac4882f9b85e64f45314c7fffbeaedaf1；data/jm3/apk 0750、tmp0700、tmp运行后为空。"
+    result: pass
+  - id: S9
+    assert: "官方安装包缓存最多同时留存5个（硬上限）"
+    run: "静态 APK_CACHE_KEEP=5 + prune(keep_path) + 离线连续6版本单测 + 生产回读"
+    expect: "连续新版本只留最新5个，当前new包永不被淘汰；生产当前≤5"
+    measured: "常量 APK_CACHE_KEEP=5；prune按st_mtime_ns降序，keep_path保护新包；早退/未下载轮也prune。server-tester: test_apk_cache_keeps_at_most_five（连续6版只剩最新5）、test_prune_keeps_newest_and_just_saved_package、test_apk_cache_pruned_even_when_no_download 全过。生产当前 apk_count=1（首轮下载、第二轮未重复下）。"
+    result: pass
+  - id: S10
+    assert: "云端热包版本/哈希/提取结果正确，故障只记错误不冒充已验证"
+    run: "admin status meta"
+    expect: "hot_version来自校验成功；错误为空；提取入口3条"
+    measured: "meta.apk_version=2.1.17 hot_version=2.1.17 hot_version_declared=2.1.17 hot_error='' hot_plain_size=2987296 hot_sha256(密文)=fa79b6a0…e628c；extracted.config_urls=[c03,c01,c02 三个 TOS URL]、static_hosts=[]；host_details 12条全部 last_ok。"
+    result: pass
+  - id: S11
+    assert: "公网公开接口返回已验证清单、ETag/304、无敏感字段"
+    run: "GET http://124.221.150.117/api/jm3/cdn-pool; If-None-Match；无token admin status"
+    expect: "200 code200 revision1 hosts12；ETag jm3cdn-1；条件请求304；无token401"
+    measured: "public 200 ETag=\"jm3cdn-1\" Cache-Control=no-cache revision=1 official_version=2.1.17 hosts=12；If-None-Match →304；/api/admin/jm3/status 无token→401；公开json不含meta/apk_sha/凭据；DB state扫描admin_password/jwt_secret均False；integrity_check ok。"
+    result: pass
+  - id: S12
+    assert: "第二轮巡检幂等：不重下APK/热包、不涨revision、不重复加主机"
+    run: "systemctl start jmcomic-jm3-sync.service 后回读 runs/journal"
+    expect: "ok=1 added=0 revision不变 updated_at不变 APK仍1个"
+    measured: "run id=2 20:45:18→20:47:42 ok=1 hosts_found12 valid12 added0 revision1；日志只打probe，无APK synced/hot synced；state updated_at仍20:42:02；apk_count1 mtime20:42:47未变；systemd Result=success ExecMainStatus=0；timer下次 Fri 2027-01-01 20:49:27 CST。"
+    result: pass
+  - id: S13
+    assert: "v1.2.7 已发布登录服 stable，三处哈希一致，旧版仍可下载"
+    run: ".publish/remote-publish-127.sh + 公网完整下载 Get-FileHash + update/check"
+    expect: "release id=17 size2625682 sha ca8230…；vc26/25/24提示更新；1.2.6仍206"
+    measured: "release id=17 file JMComicByBaQian-1.2.7.apk；本地/服务器落盘/公网完整下载 size2,625,682 sha256=ca8230cde782b3a1163e7512fa7870b5116b1f5fa2e5dc5c092a5e431960e7c8 三者一致；changelog871B无乱码首行v1.2.7；vc26/25/24 has_update=True→code27 name1.2.7 forceFalse；旧v1.2.6公网Range206/1024B；/health200。"
+    result: pass
+  - id: S14
+    assert: "真机：v1.2.7 启动自动拉清单、新域入池并在官方线路失败时轮换；失败保留当前池"
+    run: "手机安装升级v1.2.7→启动/断网/恢复→logcat查Jm3CdnUpdater/ImageHostPool"
+    expect: "在线日志清单已应用 rev1 hosts12；断网/404/空保留内置或缓存；新域实际参与轮换"
+    measured: "未执行：本会话无 adb/无线调试/模拟器。构建与 JVM 单测覆盖分层/校验/轮换；公网接口与APK发布已实测。需手机升级后回读 logcat 或观察实际请求域名。"
+    result: pending_device

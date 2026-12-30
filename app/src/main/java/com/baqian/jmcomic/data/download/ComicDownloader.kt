@@ -6,6 +6,7 @@ import android.util.Log
 import com.baqian.jmcomic.JMComicApp
 import com.baqian.jmcomic.api.ImageDescrambler
 import com.baqian.jmcomic.api.ImageRetryInterceptor
+import com.baqian.jmcomic.api.LocalCdnInterceptor
 import com.baqian.jmcomic.data.local.DownloadEntity
 import com.baqian.jmcomic.data.model.ChapterItem
 import com.baqian.jmcomic.data.model.ComicReadData
@@ -14,6 +15,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -129,7 +131,11 @@ object ComicDownloader {
         OkHttpClient.Builder()
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
-            // 复用封面那套「HTTP 异常 / 200 但 0 字节就换图片线路」的自愈逻辑
+            // v1.2.6：批量下载和阅读页一样先走局域网本地 CDN（命中直返，未命中由本地回源并落盘）。
+            // 以前这里只挂了 ImageRetryInterceptor，下载的每一页都直连官方线路，本地 CDN 一条都不记。
+            .addInterceptor(LocalCdnInterceptor { JMComicApp.instance.api })
+            // 复用封面那套「HTTP 异常 / 200 但 0 字节就换图片线路」的自愈逻辑。
+            // 顺序与 JMComicApp.newImageLoader 一致：先决定这一跳走不走本地，再由官方线路自愈。
             .addInterceptor(ImageRetryInterceptor { JMComicApp.instance.api })
             .build()
     }
@@ -138,7 +144,9 @@ object ComicDownloader {
      * 预连接专用客户端：**共享 [client] 的连接池**，但清空拦截器。
      *
      * 为什么单独建一个：HEAD 预连接不是业务请求——它不该触发 ImageRetryInterceptor 的
-     * 「非 2xx 就换图片线路」（很多 CDN 对 HEAD 直接回 405，那会把线路池搅乱，反而让正在下的页换线）。
+     * 「非 2xx 就换图片线路」（很多 CDN 对 HEAD 直接回 405，那会把线路池搅乱，反而让正在下的页换线），
+     * 也不该被 LocalCdnInterceptor 改写成 HEAD /i/<token>：服务端对 HEAD 同样会先回源落盘，
+     * 那就成了预抓取而不是握手（v1.2.6 保持只预热官方回落线路的旧语义，不在这里预抓页面）。
      * `newBuilder()` 复用同一个 ConnectionPool，所以这里建立的 TCP+TLS 连接，后续真实 GET 能直接复用。
      */
     private val prewarmClient: OkHttpClient by lazy {
@@ -211,19 +219,27 @@ object ComicDownloader {
         }
     }
 
+    /**
+     * 发起（或续传）一本的下载。
+     *
+     * [chapters] 传空表示「让下载器自己去详情页取章节」（下载页的继续按钮走这条）。
+     * [author] 是详情页已知就顺手带下来的作者名：下载页卡片要显示作者，而离线态不该再回网络
+     * 查详情，所以落库到 downloads.author。带默认值 → 老调用点不改也能编译。
+     */
     fun start(
         ctx: Context,
         repo: DataRepository,
         comicId: String,
         name: String,
         cover: String,
-        chapters: List<ChapterItem> = emptyList()
+        chapters: List<ChapterItem> = emptyList(),
+        author: String = ""
     ) {
         if (jobs[comicId]?.isActive == true) return
         val appCtx = ctx.applicationContext
         _states.value = _states.value + (comicId to State(preparing = true))
         val job = scope.launch {
-            runDownload(appCtx, repo, comicId, name, cover, chapters)
+            runDownload(appCtx, repo, comicId, name, cover, chapters, author)
         }
         jobs[comicId] = job
         job.invokeOnCompletion { jobs.remove(comicId, job) }
@@ -262,7 +278,8 @@ object ComicDownloader {
         comicId: String,
         name: String,
         cover: String,
-        seedChapters: List<ChapterItem>
+        seedChapters: List<ChapterItem>,
+        author: String = ""
     ) {
         var chapters: List<ChapterItem> = seedChapters
         var chaptersDone = 0
@@ -287,6 +304,17 @@ object ComicDownloader {
         val preparedChaptersCounter = AtomicInteger(0)
         // 页是并发下的，flush 会被多个协程同时调用：共享状态必须串行化
         val flushLock = Mutex()
+
+        /**
+         * 落库用的作者名。
+         *
+         * 续传时调用方（下载页的「继续」）未必带着 author，而 flush 走的是 REPLACE 整行 upsert，
+         * 直接写空串会把之前存好的作者抹掉，卡片上就成了「无名」。所以空值时从库里捞回来；
+         * DB 读失败就退回空串 —— 作者只是展示信息，不值得为它中断下载。
+         */
+        val authorToStore: String = author.ifEmpty {
+            runCatching { repo.db.downloadDao().get(comicId)?.author.orEmpty() }.getOrDefault("")
+        }
 
         /** 速度：窗口内字节增量 / 时间，再 EMA 平滑；长时间没新字节就衰减到 0 */
         fun currentSpeed(): Long {
@@ -335,7 +363,8 @@ object ComicDownloader {
                             chaptersTotal = st.chaptersTotal, chaptersDone = st.chaptersDone,
                             totalPages = st.totalPages, donePages = st.donePages,
                             status = status, sizeBytes = size,
-                            updatedAt = now, error = error
+                            updatedAt = now, error = error,
+                            author = authorToStore
                         )
                     )
                 }
@@ -347,10 +376,28 @@ object ComicDownloader {
         val heartbeatScope = CoroutineScope(currentCoroutineContext())
         try {
             // ── 阶段 0：章节列表 ──
-            if (chapters.isEmpty()) chapters = repo.getComicDetail(comicId)?.series.orEmpty()
+            // 调用方没带章节（下载页的「继续」）时自己去详情页取。
+            // 这里必须把两种「空」分开：**请求失败**（详情返回 null，多半是离线/服务端异常）
+            // 与**真的没有章节**（拿到了详情但 series 是空表）。
+            // 都报「没有可下载的章节」会把网络故障伪装成数据问题，用户对着文案无从下手。
+            var chaptersFetchFailed = false
+            if (chapters.isEmpty()) {
+                val detail = runCatching { repo.getComicDetail(comicId) }.getOrElse { t ->
+                    // 用户在这一步暂停：取消要照常冒泡到下面的 CancellationException 分支去写「已暂停」
+                    if (t is CancellationException) throw t
+                    Log.w(TAG, "章节获取异常 $comicId: ${t.message}")
+                    null
+                }
+                chapters = detail?.series.orEmpty()
+                chaptersFetchFailed = detail == null
+            }
             if (chapters.isEmpty()) {
                 preparing = false
-                flush(DownloadEntity.STATUS_FAILED, "没有可下载的章节", force = true)
+                flush(
+                    DownloadEntity.STATUS_FAILED,
+                    if (chaptersFetchFailed) "获取章节失败（可能离线）" else "没有可下载的章节",
+                    force = true
+                )
                 return
             }
             flush(force = true)
@@ -505,7 +552,22 @@ object ComicDownloader {
             }
             flush(finalStatus, msg, force = true)
         } catch (e: CancellationException) {
-            runCatching { flush(DownloadEntity.STATUS_PAUSED, "已暂停", force = true) }
+            /*
+             * 暂停 = 用户主动 cancel，此刻本 Job 已进入 cancelling 状态。
+             *
+             * 为什么必须 NonCancellable：`flush` 里两处都是可取消的 suspend 调用——
+             * `flushLock.withLock`（Mutex.lock 会检查取消）和 `downloadDao().upsert`（Room 的挂起查询）。
+             * 在已取消的上下文里它们会**立刻**抛 CancellationException，被 runCatching 静默吞掉，
+             * 于是 downloads.status 永远停在 STATUS_RUNNING：重启应用后卡片显示「下载中断/进行中」
+             * 而不是「已暂停」，用户看不出自己是暂停过还是崩过。终态落库是最后一次机会，丢了就误导人。
+             *
+             * withContext(NonCancellable) 换一个不可取消的 Job 来跑这段收尾，
+             * 只保证「这一次终态写库能完成」，不会让下载复活：业务协程已经取消，finally 也会关掉心跳。
+             */
+            withContext(NonCancellable) {
+                runCatching { flush(DownloadEntity.STATUS_PAUSED, "已暂停", force = true) }
+            }
+            // 取消必须继续向上传播，否则父 Job 以为这里还在跑
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "下载失败 $comicId: ${e.message}")

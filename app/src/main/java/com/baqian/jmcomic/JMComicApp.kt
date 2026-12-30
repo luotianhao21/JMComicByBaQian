@@ -82,6 +82,12 @@ class JMComicApp : Application(), ImageLoaderFactory {
                 com.baqian.jmcomic.data.CloudSyncManager.reportDevice(mc, ver, prefs.getCloudToken().takeIf { it.isNotEmpty() })
             } catch (_: Exception) {}
         }
+        // JM3 官方图片线路池热更新（v1.2.7）：先用上次缓存入池，再后台拉一次云端清单。
+        // 两段都包 runCatching，任何失败只影响「这一版没拿到新线路」，绝不阻塞首帧、不动官方 warmUpDirect。
+        appScope.launch(Dispatchers.IO) {
+            runCatching { com.baqian.jmcomic.api.Jm3CdnUpdater.applyCached(ctx) }
+            runCatching { com.baqian.jmcomic.api.Jm3CdnUpdater.refresh(ctx) }
+        }
     }
 
     override fun newImageLoader(): ImageLoader {

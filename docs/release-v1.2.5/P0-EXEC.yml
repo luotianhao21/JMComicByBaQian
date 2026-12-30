@@ -1,0 +1,51 @@
+version: 1
+summary: { total: 8, passed: 8, failed: 0 }
+checks:
+  - id: C1
+    assert: "本地待发布包的身份与签名正确"
+    run: "Get-FileHash -Algorithm SHA256 dist\\JMComicByBaQian-v1.2.5.apk; apksigner verify --print-certs; aapt dump badging"
+    expect: "sha256=31257782…；证书 ba738e68…；versionCode 25 / versionName 1.2.5"
+    measured: "size=2,620,162；sha256=31257782A33EF8EA32FED9081B0EA58E0CE1D5340B3391001FD90F8560767666；cert=ba738e68e43aa23a00cf474cd4e8cb727a9b090e0cea5ee5883e1f3f249176f2；versionCode='25' versionName='1.2.5'"
+    result: pass
+  - id: C2
+    assert: "服务器落盘文件与本地逐字节一致"
+    run: "sha256sum /srv/jmaccount/data/releases/JMComicByBaQian-1.2.5.apk; ls -l 同目录"
+    expect: "哈希与 size 完全一致"
+    measured: "sha256=31257782a33ef8ea32fed9081b0ea58e0ce1d5340b3391001fd90f8560767666；size=2,620,162（release id=15，filename=JMComicByBaQian-1.2.5.apk）"
+    result: pass
+  - id: C3
+    assert: "stable 通道已切到 1.2.5（v1.2.4 客户端视角）"
+    run: "curl -s 'http://127.0.0.1:8090/api/update/check?version_code=24&channel=stable'"
+    expect: "has_update=true / version_code=25 / version_name=1.2.5 / size=2620162"
+    measured: "has_update=True code=25 name=1.2.5 size=2620162 force=False url=http://124.221.150.117/api/update/download/JMComicByBaQian-1.2.5.apk"
+    result: pass
+  - id: C4
+    assert: "老客户端（v19）也能看到更新"
+    run: "curl -s 'http://127.0.0.1:8090/api/update/check?version_code=19&channel=stable'"
+    expect: "同上"
+    measured: "has_update=True code=25 name=1.2.5 size=2620162 force=False（同一 URL）"
+    result: pass
+  - id: C5
+    assert: "公网可断点下载新包"
+    run: "curl -s -o /dev/null -w '%{http_code} %{size_download}' -r 0-1023 http://124.221.150.117/api/update/download/JMComicByBaQian-1.2.5.apk"
+    expect: "206 + 1024B"
+    measured: "206 range=1024B"
+    result: pass
+  - id: C6
+    assert: "登录服存活"
+    run: "curl -s -o /dev/null -w '%{http_code}' http://124.221.150.117/health"
+    expect: "200"
+    measured: "200（服务 systemctl is-active jmcomic-account = active）"
+    result: pass
+  - id: C7
+    assert: "回退包仍可下载（回滚路径可用）"
+    run: "curl -s -o /dev/null -w '%{http_code}' -r 0-1023 http://124.221.150.117/api/update/download/JMComicByBaQian-1.2.4.apk"
+    expect: "206（文件仍在）"
+    measured: "206 range=1024B；releases 表 id=14 / v24 / 2,595,154B 未动"
+    result: pass
+  - id: C8
+    assert: "更新弹窗正文无乱码且首行正确"
+    run: "上传响应里的 changelog 检查 U+FFFD 与首行"
+    expect: "无 U+FFFD；首行含 v1.2.5"
+    measured: "含乱码=False；首行='## v1.2.5（versionCode 25）'；changelog 1084 bytes"
+    result: pass

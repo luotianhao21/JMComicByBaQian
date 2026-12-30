@@ -1,0 +1,22 @@
+[Unit]
+Description=Run jmcomic-jm3-sync every 2 days (first run ~2 min after enable/boot)
+
+[Timer]
+Unit=jmcomic-jm3-sync.service
+# 启用 / 开机后约 2 分钟先跑一次：装完不必等两天才拿到第一份清单
+OnActiveSec=2min
+# 之后按「service 上次被激活的时刻 + 2 天」重复。service 是 oneshot，
+# 跑完是 inactive 而不是 active，所以计时锚点用 OnUnitActiveSec（激活时刻），
+# 不能用 OnUnitInactiveSec（那是「跑完之后再等 2 天」，语义相同但多一轮空转）。
+OnUnitActiveSec=2d
+# 最多 5 分钟抖动：多台机器不同刻打官方接口，也让慢机器错峰
+RandomizedDelaySec=5min
+# 1 分钟精度对「两天一次」完全够，减少无谓唤醒
+AccuracySec=1min
+# 时间锚点是单调时钟的 elapsed：systemctl restart 本 timer → OnActiveSec 重新计时
+# （2 分钟后补跑一次）；只 daemon-reload / enable 不会重置已计时长；
+# 主机重启后 timer 重新激活，因此同样是「开机约 2 分钟后首跑」。
+# 不加 Persistent=true：它只对 OnCalendar= 有意义，对 OnActiveSec/OnUnitActiveSec 无效。
+
+[Install]
+WantedBy=timers.target

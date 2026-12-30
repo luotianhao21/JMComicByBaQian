@@ -2,3 +2,7 @@ Flask>=3.0,<4.0
 Werkzeug>=3.0,<4.0
 PyJWT>=2.8,<3.0
 gunicorn>=21.2,<24.0
+# jm3_sync.py 依赖：解密官方 build.enc（AES-CBC）与 TOS 配置（AES-256-ECB）。
+# 下限 42 的 abi3 轮子可装到 Python 3.13（Debian 13 的 python3 即 3.13），
+# 上限 <52 只锁定大版本，避免下一版删改 Cipher/AES/ECB 这类底层接口。
+cryptography>=42,<52

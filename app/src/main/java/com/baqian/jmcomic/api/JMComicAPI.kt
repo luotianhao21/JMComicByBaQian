@@ -484,6 +484,20 @@ class JMComicAPI(app: Context? = null) {
         return false
     }
 
+    /**
+     * 应用 JM3 云端下发的图片线路（v1.2.7，登录服 `/api/jm3/cdn-pool` 的清单）。
+     *
+     * 只更新 [ImageHostPool] 的**云端层**，刻意不动 `imgHost` 与 mode：
+     *  - 当前线路由 `/setting` 与 rotate() 决定，云端清单只是多几条可轮换的候选；
+     *  - PROXY 模式下 `imgHost` 固定为 `{server}/jm/img`（服务端自己 failover），这里同样不碰。
+     * 返回生效条数；0 表示这批一条都不合法，池子保持原样。
+     */
+    internal fun applyJm3ServerHosts(hosts: List<String>): Int {
+        val n = imgPool.setCloudHosts(hosts)
+        if (n > 0) Log.i(TAG, "JM3 云端图片线路入池：$n 条（池 ${imgPool.all().size} 条）")
+        return n
+    }
+
     /** 生成「同 path 换一条图片线路」的 URL；换不动（代理模式/解析失败）返回 null */
     fun alternateImageUrl(url: HttpUrl): HttpUrl? {
         val before = imgHost

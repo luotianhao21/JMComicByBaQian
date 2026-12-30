@@ -154,6 +154,30 @@ CREATE TABLE IF NOT EXISTS releases (
     created_at       TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_releases_channel_ver ON releases(channel, version_code);
+-- v1.2.7：JMComic3 官方图片线路巡检（jm3_sync.py 写，公开接口只读）
+CREATE TABLE IF NOT EXISTS jm3_cdn_state (
+    id          INTEGER PRIMARY KEY CHECK (id = 1),
+    revision    INTEGER NOT NULL,
+    hosts_json  TEXT NOT NULL,
+    meta_json   TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS jm3_sync_runs (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    started_at   TEXT NOT NULL,
+    finished_at  TEXT,
+    trigger      TEXT NOT NULL DEFAULT 'timer',
+    ok           INTEGER NOT NULL DEFAULT 0,
+    apk_version  TEXT,
+    hot_version  TEXT,
+    apk_sha256   TEXT,
+    apk_size     INTEGER,
+    hosts_found  INTEGER NOT NULL DEFAULT 0,
+    hosts_valid  INTEGER NOT NULL DEFAULT 0,
+    hosts_added  INTEGER NOT NULL DEFAULT 0,
+    revision     INTEGER,
+    error        TEXT
+);
 """
 
 
@@ -207,7 +231,7 @@ def add_cors_headers(resp):
     resp.headers["Access-Control-Allow-Methods"] = "GET, POST, DELETE, OPTIONS"
     resp.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type"
     resp.headers["Access-Control-Expose-Headers"] = (
-        "Content-Length, Content-Range, Accept-Ranges, Content-Disposition")
+        "Content-Length, Content-Range, Accept-Ranges, Content-Disposition, ETag")
     resp.headers["Access-Control-Max-Age"] = "86400"
     return resp
 
@@ -661,6 +685,64 @@ def update_download(filename):
         conditional=True,
         max_age=0,
     )
+
+
+# ---------------------------------------------------------------------------
+# JMComic3 官方图片线路清单（v1.2.7 新增，写入方是 jm3_sync.py 定时任务）
+#   GET /api/jm3/cdn-pool       公开只读，客户端启动时静默热更新图片线路池
+#   GET /api/admin/jm3/status   管理员：当前 state + 最近巡检记录
+# ---------------------------------------------------------------------------
+def _jm3_state(db):
+    row = db.execute("SELECT * FROM jm3_cdn_state WHERE id=1").fetchone()
+    if row is None:
+        return {"schema": 1, "revision": 0, "hosts": [], "meta": {}, "updated_at": ""}
+    try:
+        hosts = json.loads(row["hosts_json"] or "[]")
+    except (TypeError, ValueError):
+        hosts = []
+    try:
+        meta = json.loads(row["meta_json"] or "{}")
+    except (TypeError, ValueError):
+        meta = {}
+    return {
+        "schema": 1,
+        "revision": int(row["revision"] or 0),
+        "hosts": [h for h in hosts if isinstance(h, str)] if isinstance(hosts, list) else [],
+        "meta": meta if isinstance(meta, dict) else {},
+        "updated_at": row["updated_at"] or "",
+    }
+
+
+@app.get("/api/jm3/cdn-pool")
+def jm3_cdn_pool():
+    """公开线路清单：只暴露 revision / hosts / 官方版本，不含任何内部元数据。"""
+    state = _jm3_state(get_db())
+    etag = '"jm3cdn-%d"' % state["revision"]
+    inm = request.headers.get("If-None-Match") or ""
+    if etag in [x.strip() for x in inm.split(",")]:
+        return "", 304, {"ETag": etag, "Cache-Control": "no-cache"}
+    data = {
+        "schema": 1,
+        "revision": state["revision"],
+        "updated_at": state["updated_at"],
+        "hosts": state["hosts"],
+        "official_version": str(state["meta"].get("official_version") or ""),
+    }
+    resp = app.make_response(ok(data))
+    resp.headers["ETag"] = etag
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
+@app.get("/api/admin/jm3/status")
+@auth_required(admin=True)
+def admin_jm3_status():
+    db = get_db()
+    runs = [dict(r) for r in db.execute(
+        "SELECT * FROM jm3_sync_runs ORDER BY id DESC LIMIT 20").fetchall()]
+    for r in runs:
+        r["ok"] = bool(r["ok"])
+    return ok({"state": _jm3_state(db), "runs": runs})
 
 
 # ---------------------------------------------------------------------------

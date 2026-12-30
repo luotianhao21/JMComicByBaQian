@@ -4,8 +4,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -26,19 +24,36 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 import android.widget.Toast
 import com.baqian.jmcomic.data.download.ComicDownloader
 import com.baqian.jmcomic.data.local.DownloadEntity
 import com.baqian.jmcomic.data.local.FavoriteFolderEntity
-import com.baqian.jmcomic.data.model.ComicDetail
 import com.baqian.jmcomic.data.model.ComicItem
+import com.baqian.jmcomic.data.repository.ComicDetailParts
 import com.baqian.jmcomic.data.repository.DataRepository
+import com.baqian.jmcomic.ui.components.LocalLibraryBadges
 import com.baqian.jmcomic.ui.components.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
+/**
+ * 详情页（v1.2.5 起为**两段式**）。
+ *
+ * 首屏关键路径只做一件事：`openComicDetail(comicId)`（一次 `/album`）。拿到后立刻
+ * `basicPhase = Ready(...)`，骨架消失、标题/封面/作者/章节/按钮全部上屏；
+ * 相关推荐在**另一个协程**里逐项映射（`parts.related()`，走 IO），自己有独立的
+ * 加载 / 就绪 / 失败重试 / 无则隐藏 四态（见 [RelatedPhase]），失败也不影响主体。
+ *
+ * 为什么不再在首屏读 favorite / downloadDao：
+ * 那两次 Room 往返会让「主体已到手」和「能画页面」之间多出一段时间，骨架因此多停几十毫秒；
+ * 收藏与下载状态改为从全局徽标索引（`LocalLibraryBadges`，由 libraryBadges() 的两条 Room Flow
+ * 合并而来）直接取，首屏零额外查询。下载记录实体（章/页/体积）只在「已下载」弹窗打开时才读。
+ */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ComicDetailScreen(
@@ -54,50 +69,97 @@ fun ComicDetailScreen(
     // 长按复制本子号用；Compose 的剪贴板 API 不需要额外权限
     val clipboard = LocalClipboardManager.current
     val coverReloadSignal = remember { mutableIntStateOf(0) }
-    var detail by remember { mutableStateOf<ComicDetail?>(null) }
-    var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var descExpanded by remember { mutableStateOf(false) }
+
+    // ── 两段式状态（纯数据，见 DetailPhases.kt）──
+    var basicPhase by remember(comicId) { mutableStateOf<BasicPhase>(BasicPhase.Loading) }
+    var relatedPhase by remember(comicId) { mutableStateOf<RelatedPhase>(RelatedPhase.Loading) }
+    // 第一段产物：相关推荐重试要用它（`related()` 只是映射在手的原始项，不会再打网络）
+    var parts by remember(comicId) { mutableStateOf<ComicDetailParts?>(null) }
+    // 整页重试令牌（只用于失败态；会重置两段）
+    var reloadToken by remember(comicId) { mutableIntStateOf(0) }
+    // 单分区重试令牌：只重跑相关推荐那一段，不重新请求 /album，也不让主体重新转圈
+    var relatedRetry by remember(comicId) { mutableIntStateOf(0) }
+
+    var descExpanded by remember(comicId) { mutableStateOf(false) }
     var showFolderDialog by remember { mutableStateOf(false) }
-    var isFavorite by remember { mutableStateOf(false) }
-    // 离线下载：DB 里的聚合记录（按钮状态） + 进程内实时进度（转圈）
-    var dlEntity by remember { mutableStateOf<DownloadEntity?>(null) }
     var showDownloadMenu by remember { mutableStateOf(false) }
-    val liveDownloads by ComicDownloader.states.collectAsState()
-    val dlState = liveDownloads[comicId]
+    // 只在弹窗打开时读库，不占首屏关键路径
+    var dlEntity by remember(comicId) { mutableStateOf<DownloadEntity?>(null) }
+    var dlEntityLoaded by remember(comicId) { mutableStateOf(false) }
+    // 导出动作（「已下载」弹窗的「导出到本机」）；必须在使用它的弹窗之前声明
     val exportAction = rememberExportAction()
 
-    fun load() {
-        scope.launch {
-            loading = true; error = null
-            try {
-                detail = repo.getComicDetail(comicId)
-                // 记录观看历史
-                detail?.let { repo.addWatchHistory(it.info) }
-                // 检查收藏状态
-                isFavorite = repo.db.comicDao().getById(comicId)?.isFavorite == true
-                // 读取离线下载记录（决定下载按钮显示哪个图标）
-                dlEntity = runCatching { repo.db.downloadDao().get(comicId) }.getOrNull()
-                error = if (detail == null) "加载失败" else null
-            } catch (e: Exception) { error = e.message ?: "加载失败" }
-            loading = false
+    // 收藏初值来自全局徽标索引（B 提供），点按后用本地覆盖值立即反映，勿等 Flow 回流
+    val badges = LocalLibraryBadges.current
+    var favoriteOverride by remember(comicId) { mutableStateOf<Boolean?>(null) }
+    val isFavorite = favoriteOverride ?: badges.favorites.contains(comicId)
+
+    // 下载按钮三态：进行中 > 已完成 > 失败 > 未下载。DB 状态取自徽标索引，实时进度取自下载器。
+    //
+    // 只订阅**本子这一格**，不订阅整张 Map：`states` 里任何一本 flush 出新 Map 都会让读取方重组，
+    // 直接 collectAsState() 整张 Map 等于「下载中每 350ms 重组整页」
+    // （verticalScroll + 全部章节 Card + 相关推荐网格）。
+    // map + distinctUntilChanged 把粒度收到 comicId 一格：别的本子在下载，这一页一次也不重组。
+    val dlState by remember(comicId) {
+        ComicDownloader.states.map { it[comicId] }.distinctUntilChanged()
+    }.collectAsState(initial = null)
+    val dlBadge = badges.downloads[comicId]
+    val dlRunning = dlState?.running == true || ComicDownloader.isRunning(comicId)
+    val dlDone = !dlRunning && (dlState?.done == true || dlBadge == DownloadEntity.STATUS_DONE)
+    val dlFailed = !dlRunning && !dlDone &&
+        (dlState?.failed == true || dlBadge == DownloadEntity.STATUS_FAILED)
+
+    // ── 第一段：主体信息。就绪即上屏，不等相关推荐 ──
+    LaunchedEffect(comicId, reloadToken) {
+        basicPhase = BasicPhase.Loading
+        relatedPhase = RelatedPhase.Loading
+        parts = null
+        favoriteOverride = null
+        val loaded = try { repo.openComicDetail(comicId) } catch (e: Exception) { null }
+        if (loaded == null) {
+            basicPhase = BasicPhase.Failed("加载失败")
+            // 主体都没拿到，相关推荐分区无从谈起：隐藏，而不是留一个永远转圈的骨架
+            relatedPhase = RelatedPhase.Absent
+            return@LaunchedEffect
+        }
+        parts = loaded
+        basicPhase = BasicPhase.Ready(loaded.basic)          // ← 主内容立即上屏，骨架消失
+        // 观看历史写库不挡渲染：失败也只是少一条历史，不该影响详情页
+        launch { runCatching { repo.addWatchHistory(loaded.basic.info) } }
+    }
+
+    // ── 第二段：相关推荐。独立协程、独立失败、可单独重试 ──
+    LaunchedEffect(parts, relatedRetry) {
+        val p = parts ?: return@LaunchedEffect
+        relatedPhase = RelatedPhase.Loading
+        relatedPhase = try {
+            // related() 里要做逐项封面归一，放 IO 线程，别堵主线程
+            withContext(Dispatchers.IO) { relatedPhaseOf(p.related()) }
+        } catch (e: Exception) {
+            RelatedPhase.Failed(e.message ?: "相关推荐加载失败")
         }
     }
 
-    LaunchedEffect(comicId) { load() }
-
-    // 下载状态一变（开始/暂停/完成/失败）就重读记录，按钮图标与进度圈随之更新
-    LaunchedEffect(dlState) {
-        dlEntity = runCatching { repo.db.downloadDao().get(comicId) }.getOrNull()
+    // 「已下载」弹窗：打开时才读下载记录（章/页/体积），首屏不碰这张表
+    LaunchedEffect(showDownloadMenu, comicId) {
+        if (showDownloadMenu) {
+            dlEntity = runCatching { repo.db.downloadDao().get(comicId) }.getOrNull()
+            dlEntityLoaded = true
+        } else {
+            dlEntity = null
+            dlEntityLoaded = false
+        }
     }
+
+    val detail = (basicPhase as? BasicPhase.Ready)?.detail
 
     if (showFolderDialog && detail != null) {
         FavoriteFolderDialog(
             repo = repo,
-            comic = detail!!.info,
+            comic = detail.info,
             onDismiss = { showFolderDialog = false },
             onSuccess = { folderName ->
-                isFavorite = true
+                favoriteOverride = true
                 Toast.makeText(context, "已收藏至「$folderName」", Toast.LENGTH_SHORT).show()
             }
         )
@@ -112,10 +174,14 @@ fun ComicDetailScreen(
             text = {
                 Column {
                     Text(
-                        if (entity != null) "共 ${entity.chaptersDone}/${entity.chaptersTotal} 章 · " +
-                            "${entity.donePages}/${entity.totalPages} 页 · " +
-                            com.baqian.jmcomic.data.local.CacheManager.formatSize(entity.sizeBytes)
-                        else "离线图片已就绪",
+                        when {
+                            // 记录还没读回来（一帧内的事）：别先把「离线图片已就绪」当结论说出去
+                            !dlEntityLoaded -> "正在读取离线信息…"
+                            entity != null -> "共 ${entity.chaptersDone}/${entity.chaptersTotal} 章 · " +
+                                "${entity.donePages}/${entity.totalPages} 页 · " +
+                                com.baqian.jmcomic.data.local.CacheManager.formatSize(entity.sizeBytes)
+                            else -> "离线图片已就绪"
+                        },
                         fontSize = 13.sp
                     )
                     Spacer(modifier = Modifier.height(6.dp))
@@ -129,7 +195,8 @@ fun ComicDetailScreen(
             confirmButton = {
                 TextButton(onClick = {
                     showDownloadMenu = false
-                    exportAction(comicId, detail!!.info.name)
+                    val name = detail.info.name
+                    exportAction(comicId, name)
                 }) { Text("导出到本机") }
             },
             dismissButton = {
@@ -169,12 +236,12 @@ fun ComicDetailScreen(
             )
         }
     ) { padding ->
-        when {
-            // 加载中：骨架屏（封面/标题/标签/章节），不留空白页
+        when (val phase = basicPhase) {
+            // 加载中：骨架屏（封面/标题/操作区/标签/章节），不留空白页
             // 骨架阶段整页只有一组扫光动画（审计 P2-8）
-            loading -> SkeletonShimmer { SkeletonDetail(modifier = Modifier.fillMaxSize().padding(padding)) }
-            // 失败：内联错误 + 重试主按钮 + 返回次按钮（不再只有"返回"）
-            error != null -> Column(
+            BasicPhase.Loading -> SkeletonShimmer { SkeletonDetail(modifier = Modifier.fillMaxSize().padding(padding)) }
+            // 失败：内联错误 + 重试主按钮 + 返回次按钮（重试会重置两段）
+            is BasicPhase.Failed -> Column(
                 modifier = Modifier.fillMaxSize().padding(padding).padding(32.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
@@ -187,13 +254,13 @@ fun ComicDetailScreen(
                 )
                 Spacer(modifier = Modifier.height(12.dp))
                 Text(
-                    text = error!!,
+                    text = phase.message,
                     fontSize = 14.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
                 )
                 Spacer(modifier = Modifier.height(20.dp))
-                Button(onClick = { load() }, modifier = Modifier.height(44.dp).widthIn(min = 140.dp)) {
+                Button(onClick = { reloadToken++ }, modifier = Modifier.height(44.dp).widthIn(min = 140.dp)) {
                     Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("重试")
@@ -201,8 +268,8 @@ fun ComicDetailScreen(
                 Spacer(modifier = Modifier.height(8.dp))
                 TextButton(onClick = onBack) { Text("返回", fontSize = 14.sp) }
             }
-            detail != null -> {
-                val d = detail!!
+            is BasicPhase.Ready -> {
+                val d = phase.detail
                 // 作者：优先用 info.author，否则用 author 列表
                 val authorText = d.info.author.ifEmpty { d.author.joinToString(", ") }
 
@@ -212,7 +279,14 @@ fun ComicDetailScreen(
                     modifier = Modifier.fillMaxSize().verticalScroll(scrollState)
                 ) {
                     // 封面 + 基本信息
-                    Row(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
+                    // 底部**不留** 12dp：四边 padding(12.dp) 会把操作区推到封面下方 12dp，
+                    // 而骨架里封面与操作区是 0dp 紧贴的 —— 那 12dp 既是用户看到的「间隔」，
+                    // 也是骨架消失、内容上屏时整页下跳 12dp 的根因。左右保留 12dp
+                    // （按钮左缘与封面左缘对齐），顶部保留 12dp（与骨架外层的 12dp 等值）。
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .padding(start = 12.dp, top = 12.dp, end = 12.dp)
+                    ) {
                         SubcomposeAsyncImage(
                             model = ImageRequest.Builder(LocalContext.current)
                                 .data(d.info.cover)
@@ -283,7 +357,7 @@ fun ComicDetailScreen(
                                 if (isFavorite) {
                                     scope.launch {
                                         repo.unfavorite(comicId)
-                                        isFavorite = false
+                                        favoriteOverride = false
                                         Toast.makeText(context, "已取消收藏", Toast.LENGTH_SHORT).show()
                                     }
                                 } else {
@@ -302,8 +376,6 @@ fun ComicDetailScreen(
                         }
 
                         // 下载：与收藏同尺寸。状态优先级：进行中 > 已完成 > 失败 > 未下载
-                        val dlRunning = dlState?.running == true || ComicDownloader.isRunning(comicId)
-                        val dlDone = !dlRunning && (dlState?.done == true || dlEntity?.status == DownloadEntity.STATUS_DONE)
                         OutlinedButton(
                             onClick = {
                                 when {
@@ -313,9 +385,15 @@ fun ComicDetailScreen(
                                     }
                                     dlDone -> showDownloadMenu = true
                                     else -> {
+                                        // author 必须显式带下去：不带就是 ""，而下载器的空值回落是
+                                        // 「从 downloads 表回读旧 author」——首次下载时表里还没有这一行，
+                                        // 回读仍是 ""，随后每次 flush 整行 REPLACE 就把 "" 钉死，
+                                        // 「下载卡片显示作者」整条链路静默失效。
+                                        // authorText 与页面顶部「作者: …」同源（含 d.author 列表回退）。
                                         ComicDownloader.start(
                                             context, repo, comicId,
-                                            d.info.name, d.info.cover, d.series
+                                            d.info.name, d.info.cover, d.series,
+                                            author = authorText
                                         )
                                         Toast.makeText(context, "开始下载本子…", Toast.LENGTH_SHORT).show()
                                     }
@@ -335,9 +413,11 @@ fun ComicDetailScreen(
                                 dlDone -> Icon(
                                     Icons.Filled.DownloadDone, "已下载（点击管理）",
                                     modifier = Modifier.size(20.dp),
-                                    tint = MaterialTheme.colorScheme.tertiary
+                                    // 不用旧的强调粉（#F0699B）：浅色主题下它对页面底只有 2.68:1，
+                                    // 20dp 图标属非文本内容，要求 ≥3:1。primary 浅 5.18:1 / 深 7.58:1。
+                                    tint = MaterialTheme.colorScheme.primary
                                 )
-                                dlState?.failed == true || dlEntity?.status == DownloadEntity.STATUS_FAILED -> Icon(
+                                dlFailed -> Icon(
                                     Icons.Filled.Refresh, "下载失败，点击重试",
                                     modifier = Modifier.size(20.dp),
                                     tint = MaterialTheme.colorScheme.error
@@ -353,7 +433,7 @@ fun ComicDetailScreen(
 
                     // 下载中：一行进度摘要（**页级**进度 + 实时网速）。
                     // 按钮上的圆环只有形状，看不出「还剩多少」，这行补齐信息且不挤压按钮区。
-                    if (dlState?.running == true || ComicDownloader.isRunning(comicId)) {
+                    if (dlRunning) {
                         Text(
                             text = downloadStatusText(dlState),
                             fontSize = 12.sp,
@@ -461,32 +541,12 @@ fun ComicDetailScreen(
                         }
                     }
 
-                    // 相关推荐
-                    if (d.relatedComics.isNotEmpty()) {
-                        HorizontalDivider(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
-                        Text(
-                            "相关推荐",
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                        )
-                        val rows = d.relatedComics.chunked(3)
-                        Column(modifier = Modifier.padding(horizontal = 8.dp)) {
-                            rows.forEach { row ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    row.forEach { comic ->
-                                        Box(modifier = Modifier.weight(1f)) {
-                                            ComicCard(comic = comic, onClick = { onComicClick(comic.id) })
-                                        }
-                                    }
-                                    repeat(3 - row.size) { Spacer(modifier = Modifier.weight(1f)) }
-                                }
-                            }
-                        }
-                    }
+                    // 相关推荐：独立分区，四态各走各的渲染（见 RelatedSection）
+                    RelatedSection(
+                        phase = relatedPhase,
+                        onRetry = { relatedRetry++ },
+                        onComicClick = onComicClick
+                    )
 
                     Spacer(modifier = Modifier.height(16.dp))
                 }
@@ -496,6 +556,75 @@ fun ComicDetailScreen(
                     onReloadCovers = { coverReloadSignal.intValue++ }
                 )
                 }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 相关推荐分区。
+ *
+ * 四态的差别是**语义**差别，不是样式差别：
+ * - Loading：只有骨架，与真实网格同构（外层 horizontal 8dp、3 列、4dp 间距），
+ *   所以加载完不会横向跳一下；
+ * - Ready：分隔线 + 「相关推荐」标题 + 现有 3 列行布局；
+ * - Absent：**什么都不画**（连分隔线和标题都不要）——服务端没给推荐时，
+ *   页面上不该出现一个只有标题的空分区；
+ * - Failed：内联提示 + 单分区重试（重试只重跑这一段，不会重新请求详情）。
+ *
+ * 标题只在 Ready 出现，是刻意对齐 [RelatedPhase] 的语义：
+ * Absent/Failed 下「相关推荐」这个标题本身就是错的信息（要么没有、要么还不知道）。
+ */
+@Composable
+private fun RelatedSection(
+    phase: RelatedPhase,
+    onRetry: () -> Unit,
+    onComicClick: (String) -> Unit
+) {
+    when (phase) {
+        RelatedPhase.Loading -> SkeletonShimmer {
+            Column(modifier = Modifier.padding(horizontal = 8.dp)) {
+                SkeletonCardRow(count = 3)
+                Spacer(modifier = Modifier.height(4.dp))
+                SkeletonCardRow(count = 3)
+            }
+        }
+
+        is RelatedPhase.Failed -> InlineRetry(
+            message = "相关推荐加载失败",
+            onRetry = onRetry
+        )
+
+        RelatedPhase.Absent -> Unit
+
+        is RelatedPhase.Ready -> {
+            HorizontalDivider(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+            Text(
+                "相关推荐",
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+            )
+            val rows = phase.items.chunked(3)
+            // 行之间必须有纵向间距：没有它相邻两行卡片上下相贴（真实卡片自带的外边距为 0），
+            // 而骨架行是 4dp 间隔 —— 不一致会在加载完成的一瞬间整体位移（审计 E-P2-3）。
+            Column(
+                modifier = Modifier.padding(horizontal = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                rows.forEach { row ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        row.forEach { comic ->
+                            Box(modifier = Modifier.weight(1f)) {
+                                ComicCard(comic = comic, onClick = { onComicClick(comic.id) })
+                            }
+                        }
+                        repeat(3 - row.size) { Spacer(modifier = Modifier.weight(1f)) }
+                    }
                 }
             }
         }

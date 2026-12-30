@@ -69,6 +69,8 @@ class PreferenceManager(private val ctx: Context) {
         val KEY_UPDATE_CHANNEL = stringPreferencesKey("update_channel")
         val KEY_SKIP_VERSION = intPreferencesKey("skip_version_code")
         val KEY_LAST_UPDATE_CHECK = longPreferencesKey("last_update_check")
+        // ── JM3 官方图片线路池（v1.2.7）：登录服 /api/jm3/cdn-pool 最近一次合法清单 ──
+        val KEY_JM3_CDN_POOL = stringPreferencesKey("jm3_cdn_pool_v1")
         const val DEFAULT_CACHE_MAX = 4L * 1024 * 1024 * 1024  // 4GB，0 表示无限
     }
     val theme: Flow<String> = ctx.dataStore.data.map { it[KEY_THEME]?: "dark" }
@@ -147,6 +149,12 @@ class PreferenceManager(private val ctx: Context) {
     }
     suspend fun getLoginServerUrl(): String =
         (ctx.dataStore.data.first()[KEY_LOGIN_SERVER_URL] ?: com.baqian.jmcomic.api.LOGIN_SERVER_BASE).trimEnd('/')
+
+    /** JM3 图片线路池缓存原文（规范化 JSON）；没拉过/写失败时为空串，调用方按「没有缓存」处理 */
+    suspend fun getJm3CdnPoolRaw(): String = ctx.dataStore.data.first()[KEY_JM3_CDN_POOL] ?: ""
+
+    /** 写入 JM3 图片线路池缓存（只由 Jm3CdnUpdater 在清单校验通过后调用） */
+    suspend fun setJm3CdnPoolRaw(json: String) { ctx.dataStore.edit { it[KEY_JM3_CDN_POOL] = json } }
 
     suspend fun setLocalCdnUrl(u: String) { ctx.dataStore.edit { it[KEY_LOCAL_CDN_URL] = u } }
     suspend fun setLocalCdnEnabled(e: Boolean) { ctx.dataStore.edit { it[KEY_LOCAL_CDN_ENABLED] = e } }

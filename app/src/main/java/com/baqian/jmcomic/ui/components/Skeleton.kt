@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
@@ -29,6 +30,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.lerp
@@ -68,6 +70,10 @@ object SkeletonSpec {
     val HistoryRowHeight: Dp = 96.dp
     /** 单列块行（标签收藏）：真实 = 卡片 60dp + 4dp×2 外间距 = 68dp 一行 */
     val TagCardInnerPadding: Dp = 4.dp
+    /** 详情页操作区行高：真实 = 开始阅读 / 收藏 / 下载三个按钮共同的 `height(46.dp)` */
+    val ActionButtonHeight: Dp = 46.dp
+    /** 详情页图标按钮宽：真实 = `Modifier.size(width = 44.dp, height = 46.dp)` 的收藏与下载 */
+    val ActionIconWidth: Dp = 44.dp
 }
 
 /**
@@ -186,8 +192,10 @@ fun SkeletonBox(
 /**
  * 卡片骨架：封面（0.7 比例）+ 标题两行 + 作者行。
  *
- * 尺寸与 [ComicCard] 逐项一致：封面 aspectRatio 0.7、文字区 padding 6dp + 52dp，
- * 内部 48dp 的结构块再细分到 14/14/12（真实是 16sp 两行 + 11sp 一行）。
+ * 尺寸与 [ComicCard] 逐项一致：封面 [ComicCardCoverAspect]、卡片圆角 [ComicCardCornerRadius]，
+ * 文字区 padding 6dp + 52dp，内部 48dp 的结构块再细分到 14/14/12（真实是 16sp 两行 + 11sp 一行）。
+ *
+ * 几何**不写字面量**：`ComicCard` 改了比例或圆角，这里跟着变，否则加载完成时会跳一下。
  *
  * @param width 固定宽度；横向板块传 [SkeletonSpec.CardWidth]（130dp），网格场景传 null 由 weight 分配
  */
@@ -196,14 +204,14 @@ fun SkeletonComicCard(modifier: Modifier = Modifier, width: Dp? = null) {
     val face = defaultSkeletonSurface()
     Card(
         modifier = if (width != null) modifier.width(width) else modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(ComicCardCornerRadius),
         colors = CardDefaults.cardColors(containerColor = face)
     ) {
         Column {
-            // 封面：与 ComicCard 的 aspectRatio(0.7f) 完全一致
+            // 封面：与 ComicCard 的封面比例同源（同一个常量，不是抄来的 0.7f）
             SkeletonBox(
-                modifier = Modifier.fillMaxWidth().aspectRatio(0.7f),
-                shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp),
+                modifier = Modifier.fillMaxWidth().aspectRatio(ComicCardCoverAspect),
+                shape = RoundedCornerShape(topStart = ComicCardCornerRadius, topEnd = ComicCardCornerRadius),
                 on = face
             )
             // 文字区：外框与真实卡片同一条 modifier（padding 6dp + 高度 52dp），内部结构 48dp
@@ -258,26 +266,39 @@ fun SkeletonCardRow(
 }
 
 /**
- * 网格骨架：用于搜索/分类/收藏等"按列数的卡片网格"。
+ * 网格骨架：用于搜索/分类/收藏/下载等"按列数的卡片网格"。
  * 自身不可滚动（只做占位），由调用方用 Modifier.weight / fillMaxSize 控制高度。
  *
- * 间距（横向 4dp / 纵向 4dp）与搜索、分类两个真实网格完全一致，切换时不换列也不位移。
+ * 间距默认（横向 4dp / 纵向 4dp）与搜索、分类两个真实网格完全一致，切换时不换列也不位移；
+ * 下载页那种「2 列 8dp/12dp + 卡片下方还带状态行和动作行」的网格靠 [horizontalSpacing] /
+ * [verticalSpacing] / [itemTail] 表达，**默认值保证原有三处调用零变化**。
+ *
+ * @param itemTail 每张卡下方的追加内容（下载页的状态行 + 动作行）。放在卡片同一列的 Column 里，
+ *                 这样一行的总高度由卡片与尾巴共同决定，和真实 item 结构同构。
  */
 @Composable
 fun SkeletonGrid(
     count: Int = 12,
     columns: Int = 3,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    horizontalSpacing: Dp = 4.dp,
+    verticalSpacing: Dp = 4.dp,
+    itemTail: (@Composable () -> Unit)? = null
 ) {
     LazyVerticalGrid(
         columns = GridCells.Fixed(columns.coerceAtLeast(1)),
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(horizontalSpacing),
+        verticalArrangement = Arrangement.spacedBy(verticalSpacing),
         userScrollEnabled = false
     ) {
         // 骨架不需要跨数据集的稳定身份，按位置渲染即可
-        items(count) { SkeletonComicCard() }
+        items(count) {
+            Column {
+                SkeletonComicCard()
+                itemTail?.invoke()
+            }
+        }
     }
 }
 
@@ -343,7 +364,30 @@ fun SkeletonHomeFeed(modifier: Modifier = Modifier, rows: Int = 2) {
     }
 }
 
-/** 详情页骨架：封面 / 标题 / 操作按钮 / 标签 / 章节行 */
+/**
+ * 详情页骨架。
+ *
+ * 几何全部取自真实详情页（[com.baqian.jmcomic.ui.detail.ComicDetailScreen] 的 Ready 分支），
+ * 老骨架有三处**结构性**不同构，切换时会整页跳一下，这里逐条修掉：
+ *
+ *  1. 操作区位置：老版本把「开始阅读 / 收藏」画在**封面右侧的窄栏**里（Column(weight 1f) 内部），
+ *     真实布局是封面下方**整行**。宽度从 ~(屏宽-156dp)/2 变成整行三等分里的 weight(1f)，
+ *     差出一两百 dp。
+ *  2. 操作区构成：老版本是**两个等宽**按钮（weight 1f ×2）；真实是
+ *     开始阅读 `weight(1f)`×46dp + 收藏 `44dp`×46dp + 下载 `44dp`×46dp，`spacedBy(8.dp)`。
+ *  3. 圆角：老版本 24dp（近似方角药丸）；M3 的 `Button / OutlinedButton` 是 pill，
+ *     这里用 [CircleShape]。
+ *
+ * 还有一处**内边距**要点：真实页各分区自己带 12dp 内边距
+ * （`Row(padding(12.dp))`、`Row(padding(horizontal = 12.dp))`、
+ * `Column(padding(horizontal = 12.dp, vertical = 8.dp))`），骨架统一收到最外层的
+ * `.padding(12.dp)`；因此操作区**不能再加 horizontal padding**，
+ * 否则左右各 24dp，比真实多 12dp，骨架消失时按钮行会往两边弹开。
+ *
+ * 垂直节奏（与真实页一致）：封面区 → 操作区 46dp（**中间没有 4dp**，真实页是紧贴的）→ 4dp → 作者区
+ * （分隔线 + 16sp 标题 + 6dp + 28dp chips）→ 标签区 → 简介块 → 章节行 44dp ×5。
+ * 分隔线按 1dp 细线画：它本身是 chrome 不是内容，画成厚灰块会被读成"多了一块内容"。
+ */
 @Composable
 fun SkeletonDetail(modifier: Modifier = Modifier) {
     Column(
@@ -352,44 +396,105 @@ fun SkeletonDetail(modifier: Modifier = Modifier) {
             .verticalScroll(rememberScrollState())
             .padding(12.dp)
     ) {
-        // 封面 + 标题区：封面 120x160 与真实详情页一致（ComicDetailScreen 的 width(120).height(160)）
+        // 封面 + 右侧文字列：120×160 封面、12dp 间距，与真实 Row 逐项一致
         Row(modifier = Modifier.fillMaxWidth()) {
             SkeletonBox(modifier = Modifier.width(120.dp).height(160.dp), shape = RoundedCornerShape(8.dp))
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
+                // 标题：真实 18sp，最多 3 行；骨架固定两行（行距 6dp），第二行不满行更像文字
                 SkeletonBox(modifier = Modifier.fillMaxWidth().height(18.dp), shape = RoundedCornerShape(4.dp))
                 Spacer(modifier = Modifier.height(6.dp))
                 SkeletonBox(modifier = Modifier.fillMaxWidth(0.8f).height(18.dp), shape = RoundedCornerShape(4.dp))
                 Spacer(modifier = Modifier.height(12.dp))
+                // 作者 / 浏览 / 页数：真实 13sp 三行，行距 6dp
                 SkeletonBox(modifier = Modifier.fillMaxWidth(0.55f).height(13.dp), shape = RoundedCornerShape(3.dp))
                 Spacer(modifier = Modifier.height(6.dp))
                 SkeletonBox(modifier = Modifier.fillMaxWidth(0.45f).height(13.dp), shape = RoundedCornerShape(3.dp))
                 Spacer(modifier = Modifier.height(6.dp))
                 SkeletonBox(modifier = Modifier.fillMaxWidth(0.4f).height(13.dp), shape = RoundedCornerShape(3.dp))
-                Spacer(modifier = Modifier.height(10.dp))
-                // 开始阅读 / 收藏：真实是 height(46.dp) 的两个按钮
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SkeletonBox(modifier = Modifier.weight(1f).height(46.dp), shape = RoundedCornerShape(24.dp))
-                    SkeletonBox(modifier = Modifier.weight(1f).height(46.dp), shape = RoundedCornerShape(24.dp))
-                }
+                // 本子号：真实 12sp 一行低对比度文字
+                Spacer(modifier = Modifier.height(6.dp))
+                SkeletonBox(modifier = Modifier.fillMaxWidth(0.35f).height(12.dp), shape = RoundedCornerShape(3.dp))
             }
         }
-        Spacer(modifier = Modifier.height(16.dp))
-        // 标签区：两行标签块（真实 SuggestionChip 高 28dp + 行间距 6dp）
+        // 注意：这里**不要**插 Spacer。真实页里封面 Row 与操作区 Row 是紧贴的，
+        // `Spacer(4.dp)` 在操作区**之后**（ComicDetailScreen 的布局顺序）。
+        // 操作区：**整行**，与真实一致的三块（weight(1f) / 44 / 44，间距 8dp，pill 圆角）
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SkeletonBox(
+                modifier = Modifier.weight(1f).height(SkeletonSpec.ActionButtonHeight),
+                shape = CircleShape
+            )
+            SkeletonBox(
+                modifier = Modifier.width(SkeletonSpec.ActionIconWidth).height(SkeletonSpec.ActionButtonHeight),
+                shape = CircleShape
+            )
+            SkeletonBox(
+                modifier = Modifier.width(SkeletonSpec.ActionIconWidth).height(SkeletonSpec.ActionButtonHeight),
+                shape = CircleShape
+            )
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+
+        // 作者区：真实 = Spacer(4dp) → HorizontalDivider → Column(vertical 8dp) → 16sp 标题 → 6dp → 28dp chips
+        // 分隔线**紧贴**上面那个 4dp（真实页中间没有额外间距），所以这里不再插 8dp，
+        // 否则骨架的作者区整体比真实低 8dp，内容上屏时会往上跳。
+        SkeletonBox(modifier = Modifier.fillMaxWidth().height(1.dp), shape = RectangleShape)
+        Spacer(modifier = Modifier.height(8.dp))
         SkeletonBox(modifier = Modifier.width(48.dp).height(16.dp), shape = RoundedCornerShape(4.dp))
-        Spacer(modifier = Modifier.height(8.dp))
-        repeat(2) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(bottom = 6.dp)) {
-                SkeletonBox(modifier = Modifier.width(64.dp).height(26.dp), shape = RoundedCornerShape(13.dp))
-                SkeletonBox(modifier = Modifier.width(84.dp).height(26.dp), shape = RoundedCornerShape(13.dp))
-                SkeletonBox(modifier = Modifier.width(52.dp).height(26.dp), shape = RoundedCornerShape(13.dp))
-            }
+        Spacer(modifier = Modifier.height(6.dp))
+        // chips：真实 SuggestionChip height(28.dp)，行内 6dp、换行后 6dp（FlowRow）
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SkeletonBox(modifier = Modifier.width(64.dp).height(28.dp), shape = RoundedCornerShape(8.dp))
+            SkeletonBox(modifier = Modifier.width(84.dp).height(28.dp), shape = RoundedCornerShape(8.dp))
+            SkeletonBox(modifier = Modifier.width(52.dp).height(28.dp), shape = RoundedCornerShape(8.dp))
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SkeletonBox(modifier = Modifier.width(72.dp).height(28.dp), shape = RoundedCornerShape(8.dp))
+            SkeletonBox(modifier = Modifier.width(44.dp).height(28.dp), shape = RoundedCornerShape(8.dp))
         }
         Spacer(modifier = Modifier.height(8.dp))
-        // 章节行：真实是 padding(vertical 2dp) 的 Card，内部 12dp 内边距 + 18dp 图标 ≈ 44dp
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            SkeletonBox(modifier = Modifier.width(96.dp).height(16.dp), shape = RoundedCornerShape(4.dp))
+
+        // 标签区：结构与作者区同构（真实同样是 16sp 标题 + 28dp chips）
+        SkeletonBox(modifier = Modifier.fillMaxWidth().height(1.dp), shape = RectangleShape)
+        Spacer(modifier = Modifier.height(8.dp))
+        SkeletonBox(modifier = Modifier.width(48.dp).height(16.dp), shape = RoundedCornerShape(4.dp))
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SkeletonBox(modifier = Modifier.width(52.dp).height(28.dp), shape = RoundedCornerShape(8.dp))
+            SkeletonBox(modifier = Modifier.width(64.dp).height(28.dp), shape = RoundedCornerShape(8.dp))
+            SkeletonBox(modifier = Modifier.width(76.dp).height(28.dp), shape = RoundedCornerShape(8.dp))
         }
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SkeletonBox(modifier = Modifier.width(60.dp).height(28.dp), shape = RoundedCornerShape(8.dp))
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // 简介块：真实 = 分隔线 + Column(12dp 内边距) + 16sp 标题 + 4dp + 3 行 14sp/20sp + 「展开更多」
+        SkeletonBox(modifier = Modifier.fillMaxWidth().height(1.dp), shape = RectangleShape)
+        Spacer(modifier = Modifier.height(12.dp))
+        SkeletonBox(modifier = Modifier.width(48.dp).height(16.dp), shape = RoundedCornerShape(4.dp))
+        Spacer(modifier = Modifier.height(4.dp))
+        repeat(3) { i ->
+            SkeletonBox(
+                modifier = Modifier.fillMaxWidth(if (i == 2) 0.6f else 1f).height(14.dp),
+                shape = RoundedCornerShape(3.dp)
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+        }
+        SkeletonBox(modifier = Modifier.width(72.dp).height(13.dp), shape = RoundedCornerShape(3.dp))
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // 章节区：真实 = 分隔线 + 16sp 标题(vertical 8dp) + 每章 Card(vertical 2dp + 内部 12dp + 18dp 图标 ≈ 44dp)
+        SkeletonBox(modifier = Modifier.fillMaxWidth().height(1.dp), shape = RectangleShape)
+        Spacer(modifier = Modifier.height(8.dp))
+        SkeletonBox(modifier = Modifier.width(96.dp).height(16.dp), shape = RoundedCornerShape(4.dp))
         Spacer(modifier = Modifier.height(8.dp))
         repeat(5) {
             SkeletonBox(

@@ -7,41 +7,28 @@ import com.baqian.jmcomic.api.retryable
 import com.baqian.jmcomic.data.local.*
 import com.baqian.jmcomic.data.model.*
 import com.google.gson.Gson
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.retry
 
 class DataRepository(ctx: Context) {
     private val api get() = JMComicApp.instance.api
     private val prefs = PreferenceManager(ctx)
-    val db = Room.databaseBuilder(ctx.applicationContext, AppDatabase::class.java, "jmcomic.db").addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build()
+    // 迁移必须**全部**注册：漏一个，老用户升级时 Room 找不到路径就 fallbackToDestructiveMigration
+    // 没配 → 直接抛 IllegalStateException（清空数据或崩），v7 的 author 列也依赖 MIGRATION_6_7。
+    val db = Room.databaseBuilder(ctx.applicationContext, AppDatabase::class.java, "jmcomic.db").addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7).build()
     private val gson = Gson()
 
     /** 最近一次 /promote 返回的首页板块（含各板块内联漫画），供“查看更多”页直接复用，保证与首页横向预览一致。 */
     var cachedHomeSections: List<HomeSectionData> = emptyList()
 
-    /** 将 Gson 解析的 ID（可能是 Double/String）转为干净的纯数字字符串 */
-    private fun cleanId(v: Any?): String = when (v) {
-        is Double -> v.toLong().toString()
-        is Number -> v.toLong().toString()
-        is String -> v.substringBefore('.')  // "1454718.0" → "1454718"
-        else -> v?.toString() ?: ""
-    }
+    /** 将 Gson 解析的 ID（可能是 Double/String）转为干净的纯数字字符串（实现集中在装配器，避免两份） */
+    private fun cleanId(v: Any?): String = ComicDetailAssembler.cleanId(v)
 
-    private fun parseList(data: Any?): List<Map<String,Any?>> {
-        val raw: List<*> = when (data) {
-            is Map<*,*> -> {
-                @Suppress("UNCHECKED_CAST")
-                val m = data as Map<String,Any?>
-                val content = m["content"] as? List<*> ?: emptyList<Any?>()
-                val list = m["list"] as? List<*> ?: content
-                val models = m["models"] as? List<*> ?: list
-                val d = m["data"] as? List<*> ?: models
-                m["categories"] as? List<*> ?: d
-            }
-            is List<*> -> data
-            else -> emptyList<Any?>()
-        }
-        @Suppress("UNCHECKED_CAST")
-        return raw.filterIsInstance<Map<String,Any?>>()
-    }
+    /** 列表字段收敛规则同样交给装配器（纯函数，可 JVM 单测），这里只做桥接 */
+    private fun parseList(data: Any?): List<Map<String,Any?>> = ComicDetailAssembler.parseList(data)
     private fun mapToComic(m: Map<String,Any?>): ComicItem {
         val id = cleanId(m["id"] ?: m["aid"] ?: m["nid"])
         val rawCover = m["image"]?.toString() 
@@ -122,11 +109,7 @@ class DataRepository(ctx: Context) {
         val list = parseList(data)
         return list.map { mapToComic(it) }
     }
-    private fun parseChapters(data: Any?) = parseList(data).map { 
-        val sortInt = (it["sort"] as? Double)?.toInt() ?: (it["sort"] as? String)?.toIntOrNull() ?: 0
-        val name = it["name"]?.toString()?.takeIf { it.isNotEmpty() } ?: "第${sortInt}话"
-        ChapterItem(id = cleanId(it["id"]), name = name, sort = sortInt, addTime = it["addtime"]?.toString() ?: "")
-    }
+    private fun parseChapters(data: Any?) = ComicDetailAssembler.parseChapters(data)
     private fun parsePages(data: Any?, chapterId: String = "") = parseList(data).map {
         val page = (it["page"] as? Number)?.toInt() ?: (it["page"] as? String)?.toIntOrNull() ?: 0
         val raw = it["image"]?.toString()?.takeIf { s -> s.isNotBlank() }
@@ -224,15 +207,59 @@ class DataRepository(ctx: Context) {
         return Triple(list, total, r.redirectAid)
     }
 
-    suspend fun getComicDetail(id: String): ComicDetail? {
+    /**
+     * 详情页第一段：只发**一次** `/album`，返回「基本信息 + 按需计算的相关推荐」。
+     *
+     * 拆分动机见 [ComicDetailParts]。这里必须一次请求拿全（不做二次网络请求）：
+     * `related()` 只是把已经在手的 Map 映射成 ComicItem（封面归一读的是内存里的 imgHost），
+     * 所以第二段的「加载/重试」不会额外打服务端，也不会让基本信息重新转圈。
+     *
+     * 顺带修掉的老 bug：原来 `parseComics(d["related_list"] ?: d)` 在字段缺失时把本子自己
+     * 当相关推荐（自引用），现在缺失/类型不对一律空表。
+     *
+     * @return null 表示请求彻底失败（重试后仍空）——UI 侧据此显示失败态，不要当成「没有推荐」
+     */
+    suspend fun openComicDetail(id: String): ComicDetailParts? {
         val d = retryable { api.getComicDetail(id)?.takeIf { it.isNotEmpty() } } ?: return null
         db.detailDao().insert(CachedDetail(id, gson.toJson(d)))
-        val series = parseChapters(d["series"])
-        // 如果 album 没有 series，则漫画本身就是章节（用自身 id）
-        val chapters = if (series.isEmpty()) listOf(ChapterItem(id = cleanId(d["id"]).ifEmpty { id }, name = d["name"]?.toString() ?: "第1话", sort = 1))
-                       else series
-        return ComicDetail(mapToComic(d), chapters, (d["tags"] as? List<*>)?.map{it.toString()}?: emptyList(), (d["author"] as? List<*>)?.map{it.toString()}?: emptyList(), parseComics(d["related_list"] ?: d))
+        return ComicDetailAssembler.assemble(d, id, ::mapToComic)
     }
+
+    /**
+     * 兼容包装：老调用点（下载器取 `series`、旧详情页）继续用整块 [ComicDetail]。
+     *
+     * 行为与拆分前一致：一次 `/album` + 写 CachedDetail + 相关推荐一起映射好。
+     * 新代码请直接用 [openComicDetail]，别走这条把两段又揉回一段的路。
+     */
+    suspend fun getComicDetail(id: String): ComicDetail? =
+        openComicDetail(id)?.let { it.basic.copy(relatedComics = it.related()) }
+
+    /**
+     * 全站卡片徽标快照（收藏红心 + 下载状态）。
+     *
+     * 两条 Room Flow 合成一份状态：任一张表变化就自动重发，UI 侧 `collectAsStateWithLifecycle`
+     * 即可，不需要每个页面各自查库。数据量很小（收藏 id 列表 + 下载记录行），
+     * 全量映射的开销远低于逐卡查询。
+     *
+     * 失败处理是「先重试、再降级」两段：
+     *  - `retry(2)`：Room 在极端情况（库损坏、迁移中断、磁盘满）会往 Flow 里抛异常，
+     *    retry 会对上游**重新订阅**（Room 的 Flow 是冷流，重订阅=重开一次 InvalidationTracker 观察），
+     *    间隔 500ms 再给两次机会 —— 一次抖动不该让全站徽标失明；
+     *  - `catch`：连试三次仍失败才降级成空快照（徽标只是装饰性信息，**绝不能**把整页 UI 打崩）。
+     *    catch 之后这条 Flow 就正常结束了，恢复靠 UI 侧 `collectAsStateWithLifecycle` 的
+     *    onStop/onStart（切页返回、锁屏解锁）重新订阅，不需要额外重连逻辑。
+     */
+    fun libraryBadges(): Flow<LibraryBadgeState> = combine(
+        db.comicDao().favoriteIdsFlow(),
+        db.downloadDao().allFlow()
+    ) { favoriteIds, downloads ->
+        libraryBadgeState(favoriteIds, downloads.map { it.comicId to it.status })
+    }
+        // retry 的 predicate **只有一个参数**（cause）且必须返回 Boolean（true = 再试一次）；
+        // 双参 (cause, attempt) 的形态是 retryWhen，混用会直接编译失败。
+        // delay 后面要显式给出 true，只写 `{ delay(500) }` 会因为返回 Unit 编译不过。
+        .retry(2) { delay(500L); true }
+        .catch { emit(LibraryBadgeState()) }
 
     /**
      * 阅读页数据。

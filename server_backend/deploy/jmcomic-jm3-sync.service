@@ -1,0 +1,33 @@
+[Unit]
+Description=JMComicByBaQian JM3 official image CDN pool sync (oneshot)
+Documentation=file:///srv/jmaccount/README.md
+# 由 jmcomic-jm3-sync.timer 触发；网络没就绪时脚本自己会超时失败并保留旧清单
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=www-data
+Group=www-data
+WorkingDirectory=/srv/jmaccount
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+# --once = 跑一轮就退出；--trigger 只写进 jm3_sync_runs.trigger，便于区分定时/手动
+ExecStart=/srv/jmaccount/venv/bin/python /srv/jmaccount/jm3_sync.py --once --trigger timer
+# 一轮要做的事：可能下载官方 APK（≤64MB）+ 热包、逐主机实测图片字节。
+# systemd 对 oneshot 默认 TimeoutStartSec=90s，会在一半就掐断，这里放到 30 分钟。
+TimeoutStartSec=1800
+Nice=10
+# 失败就失败：脚本保证「本轮失败 → 旧 revision/旧清单原样保留」，不靠重启重试
+Restart=no
+# 最小加固：不阻断写 /srv/jmaccount/data，也不阻断出网
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+# 只放行数据目录（含 data/jm3、data/jm3/apk、data/jm3/tmp）；
+# 前缀 - 表示目录不存在时忽略，不会让 unit 启动失败
+ReadWritePaths=-/srv/jmaccount/data

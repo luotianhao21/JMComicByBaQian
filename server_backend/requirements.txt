@@ -4,3 +4,8 @@ Werkzeug>=3.0,<4.0
 PyJWT>=2.8,<3.0
 gunicorn>=21.2,<24.0
 pytest>=8.0,<10.0
+# jm3_sync.py 用它解密官方 build.enc（AES-CBC）与 TOS 配置（AES-256-ECB）。
+# 下限 42：abi3 轮子覆盖 3.7+，Python 3.13 直接装得到；上限 <52：只用到
+# Cipher/algorithms.AES/modes.ECB/CBC 这些稳定接口，避开未来大版本改动，
+# 同时不把本机已装的 50.x 降级（同范围见 deploy/requirements.txt）。
+cryptography>=42,<52

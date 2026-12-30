@@ -231,6 +231,7 @@ fun FavoritesGrid(
                             imageLoader = imageLoader,
                             // 收藏页的封面一律 pin 住：本地 CDN 磁盘到水位淘汰时不会删掉它们
                             pinCover = true,
+                            suppressFavoriteBadge = true,
                         )
                         if (selectionMode && cell.entity.id in selectedIds) {
                             Icon(

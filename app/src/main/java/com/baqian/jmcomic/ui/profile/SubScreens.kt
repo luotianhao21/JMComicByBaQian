@@ -1175,18 +1175,27 @@ fun HistoryScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(history, key = { it.comicId }) { h ->
-                    val comic = ComicItem(id = h.comicId, name = h.name, author = h.author, cover = ensureCover(h.cover, h.comicId))
                     Card(
                         modifier = Modifier.fillMaxWidth().clickable { onComicClick(h.comicId) },
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
                     ) {
                         Row(modifier = Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            coil.compose.AsyncImage(
-                                model = ensureCover(h.cover, h.comicId),
-                                contentDescription = null,
-                                modifier = Modifier.width(60.dp).height(80.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(6.dp)),
-                                contentScale = androidx.compose.ui.layout.ContentScale.Crop
-                            )
+                            // 缩略图 + 左下角徽标（v1.2.5）：历史行是手写行、不走 ComicCard，
+                            // 所以徽标要在这里单叠一层。Box 只是给徽标提供对齐参照系，
+                            // 不给尺寸 —— 尺寸仍由 AsyncImage 的 60×80 决定，几何零变化。
+                            // 缩略图小，内边距用 3dp（卡片是 4dp）。
+                            Box {
+                                coil.compose.AsyncImage(
+                                    model = ensureCover(h.cover, h.comicId),
+                                    contentDescription = null,
+                                    modifier = Modifier.width(60.dp).height(80.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(6.dp)),
+                                    contentScale = androidx.compose.ui.layout.ContentScale.Crop
+                                )
+                                ComicBadgeChips(
+                                    badges = cardBadges(h.comicId, LocalLibraryBadges.current),
+                                    modifier = Modifier.align(Alignment.BottomStart).padding(3.dp)
+                                )
+                            }
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(h.name, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)

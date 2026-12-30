@@ -1,0 +1,69 @@
+version: 1
+summary: { total: 11, passed: 11, failed: 0 }
+checks:
+  - id: C1
+    assert: "数据层改动可编译（DB v7 / 拆分契约 / author 透传 全部对上）"
+    run: "JAVA_HOME=<.toolchain/jdk/jdk-21.0.13.1+2> <gradle-8.5>/bin/gradle.bat :app:compileReleaseKotlin --console=plain --offline"
+    expect: "BUILD SUCCESSFUL"
+    measured: "首轮 BUILD SUCCESSFUL in 48s（kspReleaseKotlin 实跑）；封面底部 padding 补丁后随 :app:assembleRelease 复跑，BUILD SUCCESSFUL in 2m9s（daemon 冷启动）；全程 0 error"
+    result: pass
+  - id: C2
+    assert: "全部 JVM 单测通过（原有 28 + 本轮新增）"
+    run: "gradle.bat :app:testReleaseUnitTest --console=plain --offline + 汇总 test-results XML"
+    expect: "0 failed，用例数 ≥ 46"
+    measured: "94 tests / 0 failures / 0 errors / 0 skipped（8 套件：UrlRules 9、DownloadStore 15、SearchScrollRule 4、LibraryBadgeState 7、ComicDetailAssembler 14、LibraryBadges 14、DetailPhases 10、DownloadCardModel 21）。旧 28 + 新增 66"
+    result: pass
+  - id: C3
+    assert: "DB 版本与迁移一致且已注册进 builder"
+    run: "grep -n 'version=7' Database.kt; grep -n 'MIGRATION_6_7' Database.kt DataRepository.kt"
+    expect: "version = 7 命中 1 处；MIGRATION_6_7 命中 ≥2 处（定义 + 注册）"
+    measured: "Database.kt:217 `version=7`；MIGRATION_6_7 定义在 Database.kt:333，注册在 DataRepository.kt:21 的 addMigrations(...) 末位"
+    result: pass
+  - id: C4
+    assert: "详情页只发一次 /album 请求（openComicDetail 是唯一网络调用点）"
+    run: "grep -c 'api.getComicDetail' DataRepository.kt"
+    expect: "仅 openComicDetail 内 1 处"
+    measured: "1（DataRepository.kt:221，位于 openComicDetail 内；getComicDetail 只是它的兼容包装，不再单独请求）"
+    result: pass
+  - id: C5
+    assert: "related_list 缺失不再自引用（无 `?: d` 兜底）"
+    run: "grep -n 'related_list' ComicDetailAssembler.kt; grep -c 'related_list.*?: d' ComicDetailAssembler.kt"
+    expect: "related_list 仅按 List 取值；`?: d` 计数 0"
+    measured: "代码路径命中 1 处（:88 `raw[\"related_list\"]` 且仅接受 List）；`?: d` 的 grep 命中 1 行，是 :84 注释里记录的历史 bug 原文，非代码"
+    result: pass
+  - id: C6
+    assert: "徽标位置全站唯一（封面左下）"
+    run: "grep -n 'BottomStart' ComicComponents.kt LibraryBadges.kt SubScreens.kt"
+    expect: "徽标使用 BottomStart；页码徽标仍在 TopEnd，不重叠"
+    measured: "ComicComponents.kt:311（网格卡 4dp）+ SubScreens.kt:1196（历史行 3dp），均 `Modifier.align(Alignment.BottomStart)`；页码徽标仍 TopEnd、收藏按钮 TopStart"
+    result: pass
+  - id: C7
+    assert: "详情骨架操作区与真实几何一致（46dp / 44dp，pill 圆角）"
+    run: "grep -n 'ActionButtonHeight|ActionIconWidth|CircleShape' Skeleton.kt"
+    expect: "46.dp、44.dp、CircleShape 均命中"
+    measured: "SkeletonSpec.ActionButtonHeight=46.dp(:74)、ActionIconWidth=44.dp(:76)；操作区三块 :429/:433/:437 全为 CircleShape（文件内 CircleShape 共 5 处引用）"
+    result: pass
+  - id: C8
+    assert: "release 可打包（R8 + 资源合并全过）"
+    run: "gradle.bat :app:assembleRelease --console=plain --offline"
+    expect: "BUILD SUCCESSFUL，产出 app-release.apk"
+    measured: "补丁版 BUILD SUCCESSFUL in 2m9s（daemon 冷启动）；minifyReleaseWithR8 与 packageRelease 均执行；产出 app/build/outputs/apk/release/app-release.apk"
+    result: pass
+  - id: C9
+    assert: "签名与版本正确"
+    run: "apksigner.bat verify --print-certs dist/JMComicByBaQian-v1.2.5.apk; aapt.exe dump badging ... | head -1"
+    expect: "cert SHA-256 = ba738e68e43aa23a00cf474cd4e8cb727a9b090e0cea5ee5883e1f3f249176f2；versionCode 25 / versionName 1.2.5"
+    measured: "cert SHA-256 = ba738e68e43aa23a00cf474cd4e8cb727a9b090e0cea5ee5883e1f3f249176f2（DN=CN=JMComic By BaQian…，v2 scheme=true）；aapt: versionCode='25' versionName='1.2.5'"
+    result: pass
+  - id: C10
+    assert: "产物落盘并留哈希"
+    run: "ls -l dist/JMComicByBaQian-v1.2.5.apk; sha256sum dist/JMComicByBaQian-v1.2.5.apk"
+    expect: "文件存在；SHA-256 记录到交付说明"
+    measured: "dist/JMComicByBaQian-v1.2.5.apk 2,620,162 B；sha256 31257782A33EF8EA32FED9081B0EA58E0CE1D5340B3391001FD90F8560767666（详情页封面底部 padding + 骨架作者区间距两处补丁后重出；旧值 a2b9d4b5… / EC8FF4D3… 均作废）"
+    result: pass
+  - id: C11
+    assert: "本轮未发布（不推 GitHub、不发 Release、不上服务器）"
+    run: "find . -maxdepth 3 -name .git -type d; ls .publish/*v1.2.5*"
+    expect: "无 git 仓库可推送；.publish 下无 v1.2.5 产物"
+    measured: "工作区无任何 .git 目录（历史提交走 GitHub API，本轮未调用）；.publish/ 下不存在 v1.2.5 的任何文件；服务器与登录服通道均未触碰"
+    result: pass

@@ -6,7 +6,6 @@ import okhttp3.Interceptor
 import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
-import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 本地 CDN 拦截器：把图片请求改写成本地加密链接，失败自动回落。
@@ -50,10 +49,11 @@ class LocalCdnInterceptor(
 
         @Volatile private var base: String = ""
 
-        private val fails = AtomicInteger(0)
-
-        /** 冷却截止时间（SystemClock 的毫秒时间戳；0 = 没在冷却） */
-        @Volatile private var downUntil: Long = 0L
+        /**
+         * 熔断状态机（计数 / 冷却截止时间）。纯 Kotlin，见 [LocalCdnCircuit]。
+         * v1.2.6 起「调用方取消」不再计入失败，只有真实的连接失败 / 超时 / 空 body 才计数。
+         */
+        private val circuit = LocalCdnCircuit(MAX_FAILS, COOLDOWN_MS)
 
         /** Application 初始化 / Flow 变化时调用；配置变了就重置失败状态 */
         /**
@@ -72,8 +72,7 @@ class LocalCdnInterceptor(
             val nb = LocalCdn.normalizeBase(url)
             if (nb != base || on != enabled) {
                 Log.i(TAG, "本地 CDN 配置：enabled=$on base=${if (nb.isEmpty()) "<空>" else nb}")
-                fails.set(0)
-                downUntil = 0L
+                circuit.reset()
             }
             base = nb
             enabled = on
@@ -81,27 +80,31 @@ class LocalCdnInterceptor(
 
         /** 当前是否处于「判定不可用 + 冷却中」 */
         fun isDown(nowMs: Long = System.currentTimeMillis()): Boolean =
-            fails.get() >= MAX_FAILS && nowMs < downUntil
+            circuit.isOpen(nowMs)
 
         /** 设置页「测试连接」成功后调用：清空失败计数，立刻恢复走本地 */
         fun reset() {
-            fails.set(0)
-            downUntil = 0L
+            circuit.reset()
         }
 
         /** 记录一次成功（清空失败计数） */
         fun noteSuccess() {
-            if (fails.get() != 0) fails.set(0)
-            downUntil = 0L
+            circuit.onSuccess()
         }
 
-        /** 记录一次失败；达到阈值就进入 60 秒冷却，之后允许再探一次 */
+        /**
+         * 记录一次**真实失败**（连接失败 / 超时 / 200 但 0 字节）；达到阈值就进入 60 秒冷却。
+         * 调用方主动取消不要走这里，走 [noteCanceled]。
+         */
         fun noteFailure(nowMs: Long = System.currentTimeMillis()) {
-            val n = fails.incrementAndGet()
-            if (n >= MAX_FAILS) {
-                downUntil = nowMs + COOLDOWN_MS
-                Log.w(TAG, "本地 CDN 连续失败 $n 次 → 回落原地址，${COOLDOWN_MS / 1000}s 后再试")
+            if (circuit.onFailure(nowMs)) {
+                Log.w(TAG, "本地 CDN 连续失败 ${circuit.failures()} 次 → 回落原地址，${COOLDOWN_MS / 1000}s 后再试")
             }
+        }
+
+        /** 记录一次调用方取消：Coil 取消在飞请求不是本地 CDN 故障，不计失败、不触发冷却。 */
+        fun noteCanceled() {
+            circuit.onCanceled()
         }
 
         fun currentBase(): String = base
@@ -112,7 +115,7 @@ class LocalCdnInterceptor(
         fun statusText(): String = buildString {
             append("enabled=").append(enabled)
             append(" base=").append(base.ifEmpty { "<未设置>" })
-            append(" fails=").append(fails.get())
+            append(" fails=").append(circuit.failures())
             if (isDown()) append(" (冷却中)")
         }
     }
@@ -148,6 +151,14 @@ class LocalCdnInterceptor(
         val local: Response = try {
             chain.proceed(rewritten)
         } catch (e: IOException) {
+            // 调用方主动取消（翻页 / 预加载重启 / 滑出屏幕时 Coil 会 cancel 在飞请求）不是
+            // 本地 CDN 的故障：OkHttp 对已取消的调用抛 IOException("Canceled")。旧实现把它
+            // 计入 fails，两次取消就触发 60s 冷却，整段页面直连官方、从不进本地缓存。
+            if (chain.call().isCanceled()) {
+                Log.d(TAG, "本地 CDN 请求被调用方取消（不计失败）")
+                noteCanceled()
+                throw e
+            }
             // 连接层失败（拒绝连接/超时/DNS）—— 本地机器没开或不在同一网络
             Log.w(TAG, "本地 CDN 连接失败(${e.javaClass.simpleName})，回落 ${url.host}")
             noteFailure()

@@ -151,7 +151,31 @@ fun ComicCard(
      * 只是给请求加一个 [com.baqian.jmcomic.api.LocalCdn.PIN_HEADER] 头，
      * 由 `LocalCdnInterceptor` 翻译成 token 里的 `pin=1`；本地 CDN 没开/不可达时无副作用。
      */
-    pinCover: Boolean = false
+    pinCover: Boolean = false,
+    /**
+     * 封面叠层扩展位（v1.2.5）。
+     *
+     * 调用点在**封面区**（那个 aspectRatio 的 Box）内部的最后一个位置，receiver 是封面区的
+     * [BoxScope]，所以 `Modifier.align(...)` 的参照系是封面区本身：
+     * `Alignment.BottomStart` = 封面左下角，`TopEnd` = 封面右上角（会被封面的圆角裁切）。
+     * 想叠整张卡片（含文字区）时**不要**用这个槽位 —— 它是封面专用的。
+     *
+     * 为什么留槽位而不是继续加布尔参数：批量选择勾选、下载进度环之类的叠层只有个别页面需要，
+     * 逐个加参数会让这张被全站复用的卡片签名继续膨胀。传 null（默认）零开销、零视觉变化。
+     *
+     * 注意：槽位在徽标之后调用，因此叠层可以覆盖徽标；需要“徽标在最上”的调用方请自行提层级。
+     */
+    overlay: (@Composable BoxScope.() -> Unit)? = null,
+    /**
+     * 这一页整体都是收藏（收藏页）→ 不叠「已收藏」徽标。
+     *
+     * 与 [showFavorite] 的区别：`showFavorite` 说的是“卡片上自带一枚可点的收藏红心按钮”，
+     * 只描述卡片自身；这里说的是“页面语义上每张卡都必然已收藏”，卡片上并没有红心按钮。
+     * 收藏页正是后一种：DragDropGrid 不传 showFavorite/onFavoriteClick，所以只靠那个开关
+     * 抑制不住，整页每张封面都会多一枚零信息量的红心。
+     * 默认 false，源码兼容；只影响收藏徽标，**不影响**下载徽标。
+     */
+    suppressFavoriteBadge: Boolean = false
 ) {
     val reloadSignal = LocalCoverReloadSignal.current
     val context = LocalContext.current
@@ -242,7 +266,11 @@ fun ComicCard(
                         SubcomposeAsyncImage(
                             model = coverRequest,
                             imageLoader = imageLoader ?: LocalImageLoader.current,
-                            contentDescription = comic.name,
+                            // 封面不给 contentDescription（E-P2-7）：卡片下方的标题 Text 就是同一个名字，
+                            // 而 combinedClickable 会把子语义合并成一个节点，TalkBack 会读成
+                            // 「《名字》,《名字》, 已收藏」。名字交给紧邻的 Text 播报，图片本身纯装饰；
+                            // 徽标的「已收藏/已下载/已下载部分」三条描述保留，它们是独立信息。
+                            contentDescription = null,
                             modifier = Modifier.fillMaxSize(),
                             contentScale = ContentScale.Crop,
                             onSuccess = { coverFailed = false; useWriteOnly = false },
@@ -266,6 +294,24 @@ fun ComicCard(
                     } else {
                         CoverPlaceholder()
                     }
+                    // ── 全站徽标（收藏 / 已下载 / 下载中）────────────────────────────
+                    // 位置固定在封面左下角：与右上角的页数徽标、左上角的收藏按钮错开，
+                    // 也不会压住封面里的人物脸部（左下通常是水印/空白区）。
+                    // showFavoriteButton = 这张卡已有可点红心 → 不重复叠收藏徽标；
+                    // suppressFavoriteBadge = 整页都是收藏（收藏页）→ 同样不叠。
+                    // 两个开关都只影响收藏徽标，下载徽标照常显示。
+                    val badges = cardBadges(
+                        comicId = comic.id,
+                        state = LocalLibraryBadges.current,
+                        showFavoriteButton = showFavorite && onFavoriteClick != null,
+                        suppressFavoriteBadge = suppressFavoriteBadge
+                    )
+                    ComicBadgeChips(
+                        badges = badges,
+                        modifier = Modifier.align(Alignment.BottomStart).padding(4.dp)
+                    )
+                    // 调用方叠层（批量选择勾选、进度环等）：放在最后，可以压在徽标之上
+                    overlay?.invoke(this)
                 }
                 Column(modifier = Modifier.padding(6.dp).height(ComicCardTextBlockHeight)) {
                     Text(

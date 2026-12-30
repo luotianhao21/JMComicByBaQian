@@ -13,6 +13,9 @@ import kotlin.random.Random
  *
  * 所以这里保留「设置下发值 + 内置池」，并提供 rotate() 供封面加载失败时切下一条。
  * PROXY 模式下 imgHost 固定为 {server}/jm/img（服务端做 CDN failover），不走本池。
+ *
+ * v1.2.7 起多一层「云端清单」（登录服 `/api/jm3/cdn-pool`，见 [Jm3CdnPool]）：
+ * 官方换域不用重新发版，客户端拉到新清单即把新域插进轮换序列。
  */
 internal class ImageHostPool {
 
@@ -31,6 +34,9 @@ internal class ImageHostPool {
             "cdn-msp3.jmapiproxy3.cc",
             "cdn-msp12.jmdanjonproxy.xyz",
         )
+
+        /** 云端层最多接受的条数（与 [Jm3CdnPool.MAX_HOSTS] 对齐，异常响应不许把池子撑爆） */
+        const val MAX_CLOUD = 64
 
         /** 统一成 https://host；接受裸域名与带 scheme 的绝对地址 */
         fun norm(raw: String): String {
@@ -51,6 +57,9 @@ internal class ImageHostPool {
     /** /setting 下发的线路（可能只有一条，也可能多条） */
     @Volatile private var fromSetting: List<String> = emptyList()
 
+    /** 云端清单下发的线路（v1.2.7）：官方换域时不必重新发版 */
+    @Volatile private var fromCloud: List<String> = emptyList()
+
     private var cursor = 0
 
     val current: String? get() = currentHost
@@ -62,20 +71,42 @@ internal class ImageHostPool {
     }
 
     /**
-     * 全部候选（顺序稳定：设置下发值 → 内置池 → 当前值兜底）。
+     * 全部候选（顺序稳定：设置下发值 → 云端清单 → 内置池 → 当前值兜底）。
      * 顺序必须稳定，否则 rotate() 的下标会随当前线路漂移，轮换会打转。
      */
     fun all(): List<String> {
         val out = LinkedHashSet<String>()
         fromSetting.forEach { if (it.isNotEmpty()) out.add(it) }
+        fromCloud.forEach { if (it.isNotEmpty()) out.add(it) }
         BUILTIN.forEach { h -> norm(h).takeIf { n -> n.isNotEmpty() }?.let { n -> out.add(n) } }
         currentHost?.takeIf { it.isNotEmpty() }?.let { out.add(it) }
         return out.toList()
     }
 
     /**
+     * 用云端清单整体替换「云端层」（v1.2.7）。
+     *
+     * 返回真正生效的条数：**0 表示这批一条都不合法，原有云端层保持不变**。
+     * 这是刻意的：网络抖动、云端回滚、清单被截断都不该把已知可用的线路清空，
+     * 「没有新清单」≠「没有线路」。
+     */
+    fun setCloudHosts(raw: List<String>): Int {
+        val hosts = raw.asSequence()
+            .map { norm(it) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(MAX_CLOUD)
+            .toList()
+        if (hosts.isEmpty()) return 0
+        synchronized(lock) { fromCloud = hosts }
+        Log.i(TAG, "云端线路 → ${hosts.size} 条（池 ${all().size} 条）")
+        return hosts.size
+    }
+
+    /**
      * 用 /setting 的 img_host 重置池子。
      * 下发的值直接作为当前线路（报告：下发的本来就是随机一条），其余入池备用。
+     * 云端层不受影响（官方下发的单条线路不该顶掉云端清单）。
      */
     fun setFromSetting(raw: List<String>): String? {
         val hosts = raw.map { norm(it) }.filter { it.isNotEmpty() }.distinct()

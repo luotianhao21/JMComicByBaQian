@@ -1,0 +1,63 @@
+version: 1
+summary: { total: 10, passed: 9, failed: 0, pending_device: 1 }
+checks:
+  - id: C1
+    assert: "客户端取消不再计入本地 CDN 失败；真实失败行为不变"
+    run: "grep -n 'isCanceled|noteCanceled|LocalCdnCircuit' LocalCdnInterceptor.kt; LocalCdnCircuit.kt"
+    expect: "IOException 且 chain.call().isCanceled() → noteCanceled() 且 rethrow；计数只在 onFailure 增加"
+    measured: "LocalCdnInterceptor.kt:56 委托 LocalCdnCircuit；:157-160 `if (chain.call().isCanceled()) { noteCanceled(); throw e }`；LocalCdnCircuit.kt:17 类定义，onCanceled():60 为空操作，onFailure():45 才计数。旧 AtomicInteger/fails 字段已移除。"
+    result: pass
+  - id: C2
+    assert: "熔断状态机有可证伪的 JVM 单测且全量单测通过"
+    run: "gradle :app:testReleaseUnitTest --offline + 汇总 test-results XML"
+    expect: "新增 LocalCdnCircuitTest 全部通过；全量 0 failures"
+    measured: "LocalCdnCircuitTest 9 tests / 0 failures / 0 errors（首次失败不开闸、第二次开闸精确 60s、默认参数、50 次取消不计数、失败1次+取消不开闸、冷却中取消不续期、成功清零、reset、到期后再失败刷新窗口）。全量 9 套件 103 tests / 0 failures / 0 errors / 0 skipped（原 94 + 新 9）。"
+    result: pass
+  - id: C3
+    assert: "下载器 client 挂上 LocalCdnInterceptor（ImageRetry 之前），预连接不触发 HEAD 回源"
+    run: "grep -n 'LocalCdnInterceptor|ImageRetryInterceptor|prewarmClient' ComicDownloader.kt"
+    expect: "client: LocalCdnInterceptor 在 ImageRetryInterceptor 之前；prewarmClient 仍清空拦截器"
+    measured: "ComicDownloader.kt:136 `.addInterceptor(LocalCdnInterceptor { JMComicApp.instance.api })` → :139 `ImageRetryInterceptor`；:152 prewarmClient 仍 `client.newBuilder().apply { interceptors().clear() }`（仅握手官方回落线路，HEAD 回源注释 :146-150）"
+    result: pass
+  - id: C4
+    assert: "release 编译打包成功"
+    run: "gradle :app:testReleaseUnitTest :app:assembleRelease --console=plain --offline"
+    expect: "BUILD SUCCESSFUL；R8 + packageRelease 执行"
+    measured: "BUILD SUCCESSFUL in 1m28s；compileReleaseKotlin、testReleaseUnitTest、minifyReleaseWithR8、assembleRelease 均实际执行"
+    result: pass
+  - id: C5
+    assert: "APK 身份正确：版本、签名、体积、哈希"
+    run: "apksigner verify --print-certs; aapt dump badging; Get-FileHash"
+    expect: "26 / 1.2.6，证书 ba738e68…"
+    measured: "dist/JMComicByBaQian-v1.2.6.apk：size=2,620,582 B；sha256=FAEC8DE950B3D5E838A3D71C6C69B1B8CDC055139F2EA5187AF87C87BB0B368A；md5=0D8FAF9FB795BB001F65BE7F1BFDD1E8；cert SHA-256=ba738e68e43aa23a00cf474cd4e8cb727a9b090e0cea5ee5883e1f3f249176f2；versionCode='26' versionName='1.2.6'"
+    result: pass
+  - id: C6
+    assert: "登录服落盘包与本地逐字节一致"
+    run: "sha256sum /srv/jmaccount/data/releases/JMComicByBaQian-1.2.6.apk"
+    expect: "sha256 == 本地，size == 2620582"
+    measured: "release id=16，filename=JMComicByBaQian-1.2.6.apk，size=2,620,582；服务器 sha256=faec8de950b3d5e838a3d71c6c69b1b8cdc055139f2ea5187af87c87bb0b368a（与本地一致）；旧 v25(id=15) 仍在"
+    result: pass
+  - id: C7
+    assert: "stable 通道对旧客户端均返回 1.2.6"
+    run: "GET /api/update/check?version_code={25,24,19}&channel=stable"
+    expect: "has_update=True，code=26，name=1.2.6，size=2620582，force=False"
+    measured: "vc=25/24/19 全部：has_update=True code=26 name=1.2.6 size=2620582 force=False，url=http://124.221.150.117/api/update/download/JMComicByBaQian-1.2.6.apk"
+    result: pass
+  - id: C8
+    assert: "公网可下载且内容一致；服务存活"
+    run: "curl /health；Range 0-1023；完整下载后 SHA-256"
+    expect: "health 200；Range 206 + 1024B；整包哈希一致"
+    measured: "/health 200；Range → 206 / 1024B；完整公网下载 size=2,620,582，SHA-256=FAEC8DE950B3D5E838A3D71C6C69B1B8CDC055139F2EA5187AF87C87BB0B368A（一致）；v1.2.5 旧链接仍 206/1024B"
+    result: pass
+  - id: C9
+    assert: "更新弹窗正文无乱码、首行正确；临时文件已清理"
+    run: "上传响应 changelog 字段；远端 ls /tmp/jmdeploy"
+    expect: "无 U+FFFD；首行 ## v1.2.6；/tmp/jmdeploy 为空"
+    measured: "changelog 688 bytes，含乱码=False，首行='## v1.2.6（versionCode 26）'；清理后 /tmp/jmdeploy 为空，changelog-126.md/del126.txt 不存在，jmcomic-account active"
+    result: pass
+  - id: C10
+    assert: "真机验证：升级 1.2.6 后阅读时不再出现 60s 冷却空洞，批量下载的页进入 LAN 索引"
+    run: "手机安装 v1.2.6 → 在家 Wi-Fi 连续阅读/快速滑动 → 查 192.168.3.2 access.log 相邻 /i/ 间隔与 index.db 新章节页码覆盖；下载一本 → 查 index.db photos 行数增长"
+    expect: "阅读时段无 55–65s 成段静默；新章节页码在 span 内连续；下载后对应章节页出现在 index.db 且 /i/ 返回 200"
+    measured: "未执行：无 adb/模拟器，需你先在手机升级到 1.2.6 并阅读/下载后回读 LAN 日志。修复前基线：blobs=3462、photos=1519（81 章、36 章有洞共 624 页）、33 次 55–65s 静默、最后 /i/ 12-30 13:14:48。"
+    result: pending_device
